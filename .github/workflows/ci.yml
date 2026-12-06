@@ -4,8 +4,7 @@
 # Blacksmith's own setup/cache actions are archived, and its runners serve the
 # upstream actions' cache transparently.
 #
-# workflow_dispatch: release.yml dispatches this workflow on the release-please
-# branch, because PRs opened with GITHUB_TOKEN don't trigger pull_request runs.
+# workflow_dispatch: run on demand (e.g. against a branch without a PR).
 
 name: ci
 

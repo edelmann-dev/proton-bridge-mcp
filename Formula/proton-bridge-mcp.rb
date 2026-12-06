@@ -6,13 +6,13 @@
 # The repo is private, so the source comes from a git clone (which uses your
 # own git credentials) rather than a release tarball (which would need a token).
 # Dependencies are installed from the committed, hash-pinned uv.lock, so what
-# CI tested is what gets installed. release-please bumps the two version lines.
+# CI tested is what gets installed. The release workflow bumps both version lines.
 class ProtonBridgeMcp < Formula
   desc "Local MCP server for Proton Mail via Proton Mail Bridge (read-only by default)"
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
   url "https://github.com/edelmann-dev/proton-bridge-mcp.git",
-      tag: "v0.0.0" # x-release-please-version
-  version "0.0.0" # x-release-please-version
+      tag: "v0.0.0"
+  version "0.0.0"
   license "MIT"
 
   depends_on "uv" => :build

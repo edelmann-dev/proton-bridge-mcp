@@ -1,10 +1,16 @@
-# Releases from Conventional Commits with release-please: on every push to
-# main it opens/updates a release PR (version bump in pyproject.toml, uv.lock,
-# the Homebrew formula and the README's uv fallback line, plus CHANGELOG.md). Merging that PR tags vX.Y.Z and publishes the GitHub release.
+# Releases from Conventional Commits, fully automated, no release PR.
 #
-# PRs created with GITHUB_TOKEN don't trigger pull_request workflows, so this
-# dispatches ci.yml and security.yml on the release branch (workflow_dispatch
-# is exempt from that rule); their checks then show on the release PR.
+# On every push to main, python-semantic-release decides from the commits since
+# the last tag whether to release (feat -> minor, fix/perf -> patch; 0.x until a
+# breaking change is declared, which cuts 1.0.0). If so it bumps pyproject.toml, uv.lock, the
+# Homebrew formula and the README's uv line, updates CHANGELOG.md, commits
+# "chore(release): vX.Y.Z" to main, tags vX.Y.Z and publishes the GitHub release.
+#
+# Why not release-please: the edelmann-dev org doesn't allow GitHub Actions to
+# create pull requests, so a release-PR flow can't run with GITHUB_TOKEN.
+# The release commit is pushed with GITHUB_TOKEN and therefore triggers no
+# further workflow runs (no loops). Tests run again here so a release is never
+# cut from a red main.
 
 name: release
 
@@ -20,37 +26,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-please:
+  release:
     runs-on: blacksmith-2vcpu-ubuntu-2404-arm
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      pr_branch: ${{ fromJSON(steps.rp.outputs.pr || '{}').headBranchName }}
-      release_created: ${{ steps.rp.outputs.release_created }}
-      tag_name: ${{ steps.rp.outputs.tag_name }}
+      contents: write # commit the version bump, push the tag, create the release
     steps:
-      - id: rp
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
-  checks-on-release-pr:
-    needs: release-please
-    if: needs.release-please.outputs.pr_branch != ''
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch CI on the release branch
+          fetch-depth: 0
+          ref: main
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.14"
+      - name: Tests must pass before a release
+        run: |
+          uv sync --locked
+          uv run pytest -q
+      - name: Release if the commits call for one
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ needs.release-please.outputs.pr_branch }}
-          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
-          gh workflow run security.yml --repo "$REPO" --ref "$BRANCH"
+          uvx --from python-semantic-release==10.7.0 semantic-release -v version
