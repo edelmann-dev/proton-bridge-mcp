@@ -11,8 +11,8 @@ class ProtonBridgeMcp < Formula
   desc "Local MCP server for Proton Mail via Proton Mail Bridge (read-only by default)"
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
   url "https://github.com/edelmann-dev/proton-bridge-mcp.git",
-      tag: "v0.0.0"
-  version "0.0.0"
+      tag: "v0.1.0"
+  version "0.1.0"
   license "MIT"
 
   depends_on "uv" => :build
