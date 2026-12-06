@@ -47,7 +47,7 @@ formulae, use the fallback, which installs the same tag with uv (dependencies ar
 install time instead of from the lock):
 
 ```sh
-uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.1.1  # the latest release tag
+uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.1.2  # the latest release tag
 ```
 
 ## Set up (once, in a terminal)
