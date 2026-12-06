@@ -17,7 +17,9 @@ only if you opt in, do a few reversible "triage" actions.
 ## Install
 
 ```sh
-brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp && brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew install proton-bridge-mcp
+brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp && \
+  brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && \
+  brew install proton-bridge-mcp
 ```
 
 (`brew trust` is Homebrew's opt-in for formulae from third-party taps; it trusts only this formula.)
@@ -28,7 +30,7 @@ Upgrade:
 brew update && brew upgrade proton-bridge-mcp
 ```
 
-Uninstall: `brew uninstall proton-bridge-mcp && brew untap edelmann-dev/proton-bridge-mcp`.
+Uninstall: `brew uninstall proton-bridge-mcp && brew untrust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew untap edelmann-dev/proton-bridge-mcp`.
 
 **Why Homebrew from this repo.** The repository is private, so release tarballs can't be downloaded
 without a token, and Homebrew's sandboxed downloads can't use your GitHub credentials. But `brew tap`
