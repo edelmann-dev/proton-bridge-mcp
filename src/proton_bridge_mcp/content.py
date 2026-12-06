@@ -229,13 +229,20 @@ def _filename(part: Message) -> str | None:
     return _clean_header(name) if name else None
 
 
-def _leaves(part: Message) -> Iterator[Message]:
-    """Leaf parts of the message body, without descending into attached messages or attached multiparts."""
+def _leaves(part: Message, *, root: bool = True) -> Iterator[Message]:
+    """Leaf parts of the message body.
+
+    Descends into the root and into unnamed, non-attachment multipart containers (the body's structure).
+    A nested multipart that is an attachment or carries a file name is yielded as a single part (so it is
+    reported as attachment metadata), and message/* parts are never descended into.
+    """
+    is_container = part.get_content_maintype() == "multipart" and part.is_multipart()
     disposition = _clean_header(part.get("Content-Disposition")).split(";")[0].strip().lower()
-    if part.get_content_maintype() == "multipart" and part.is_multipart() and disposition != "attachment":
+    body_container = root or (disposition != "attachment" and not _filename(part))
+    if is_container and body_container:
         for sub in part.get_payload():
             if isinstance(sub, Message):
-                yield from _leaves(sub)
+                yield from _leaves(sub, root=False)
     else:
         yield part
 

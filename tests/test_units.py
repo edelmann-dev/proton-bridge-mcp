@@ -322,3 +322,21 @@ def _append_many(path: str, n: int) -> None:
     log = AuditLog(Path(path))
     for i in range(50):
         log.write({"proc": n, "i": i, "pad": "z" * 3000})
+
+
+def test_named_inline_multipart_is_metadata_but_named_root_is_body():
+    nested = (
+        b'Subject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="o"\r\n\r\n'
+        b"--o\r\nContent-Type: text/plain\r\n\r\nvisible\r\n"
+        b'--o\r\nContent-Type: multipart/alternative; boundary="i"; name="bundle"\r\nContent-Disposition: inline\r\n\r\n'
+        b"--i\r\nContent-Type: text/plain\r\n\r\nHIDDEN NAMED TEXT\r\n--i--\r\n"
+        b"--o--\r\n"
+    )
+    msg = parse_message(nested)
+    assert "visible" in msg["body"] and "HIDDEN" not in msg["body"]
+    assert [a["filename"] for a in msg["attachments"]] == ["bundle"]
+    root = (
+        b'Subject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="o"; name="x"\r\n\r\n'
+        b"--o\r\nContent-Type: text/plain\r\n\r\nroot body\r\n--o--\r\n"
+    )
+    assert "root body" in parse_message(root)["body"]
