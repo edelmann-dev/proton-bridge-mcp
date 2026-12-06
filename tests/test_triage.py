@@ -338,18 +338,17 @@ def test_unsolicited_fetch_responses_never_widen_authorization(bridge, triage):
     assert_invariants(bridge, sessions, {"INBOX": {ref_a.uid}})
 
 
-def test_unwritable_audit_log_blocks_writes_up_front(bridge, triage, tmp_path):
+def test_unwritable_audit_log_blocks_writes_up_front(bridge, triage, monkeypatch):
     mailer, sessions = triage
     gid = bridge.add("x")
     ref = ref_of(bridge, mailer, "INBOX", gid)
-    blocked = tmp_path / "ro"
-    blocked.mkdir(mode=0o500)
-    mailer.audit.path = blocked / "audit.jsonl"
-    try:
-        with pytest.raises(MailError, match="audit log"):
-            mailer.mark_read([ref])
-    finally:
-        blocked.chmod(0o700)
+
+    def denied():
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(mailer.audit, "check_writable", denied)
+    with pytest.raises(MailError, match="audit log"):
+        mailer.mark_read([ref])
     assert not bridge.msgs[gid].seen
     assert not any(c[0] == "SELECT" for c in sessions.sent)
 

@@ -149,13 +149,14 @@ def cmd_setup(_: argparse.Namespace) -> int:
         max_body_chars=existing.max_body_chars if existing else Config.max_body_chars,
         cert_fingerprint=fp,
     )
-    _commit(cfg, pem)
-
+    # Test the new settings before they replace a working configuration.
     print("\nTesting the connection (read-only)...")
-    rc = _check(replace(cfg, mode=Mode.READ_ONLY))
-    if rc == 0:
-        print("\nDone. Restart Claude Desktop (Claude Code picks it up in new sessions).")
-    return rc
+    if _check(replace(cfg, mode=Mode.READ_ONLY), pem) != 0:
+        _err("Nothing was saved. Check the username/password in Bridge and run setup again.")
+        return 1
+    _commit(cfg, pem)
+    print("\nDone. Restart Claude Desktop (Claude Code picks it up in new sessions).")
+    return 0
 
 
 def cmd_repin(_: argparse.Namespace) -> int:
@@ -188,11 +189,11 @@ def cmd_mode(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check(cfg: Config) -> int:
+def _check(cfg: Config, pem: str | None = None) -> int:
     from .client import Session
 
     try:
-        pem = cert_path().read_text(encoding="ascii")
+        pem = pem if pem is not None else cert_path().read_text(encoding="ascii")
         with Session(cfg, pem, keychain.get_password) as s:
             folders = [f for f in s.folders() if f.selectable]
         print(f"OK: logged in to Bridge over pinned TLS; {len(folders)} folders and labels visible.")

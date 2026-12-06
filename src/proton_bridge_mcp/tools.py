@@ -233,10 +233,10 @@ class Mailer:
                 if b.inflight is not None:
                     b.results.append(b.inflight(err))
                 b.results += [finish(err) for finish in b.awaiting.values()]
-                handled = {(_fkey(r["ref"]["folder"]), r["ref"]["uid"]) for r in b.results}
+                handled = {(_fkey(r["ref"]["folder"]), r["ref"]["uidvalidity"], r["ref"]["uid"]) for r in b.results}
                 for r in refs:
-                    if (_fkey(r.folder), r.uid) not in handled:
-                        handled.add((_fkey(r.folder), r.uid))
+                    if (_fkey(r.folder), r.uidvalidity, r.uid) not in handled:
+                        handled.add((_fkey(r.folder), r.uidvalidity, r.uid))
                         b.results.append(
                             {"ref": r.model_dump(), "outcome": "not attempted", "reason": f"the call stopped: {err}"}
                         )
@@ -559,7 +559,9 @@ class Mailer:
         ) -> dict[str, Any]:
             luv, new_uid = _new_location(copyuid, located)
             label_ref = _ref(lf.name, luv, new_uid) if new_uid is not None and luv is not None else None
-            after = {"has_label": label_ref is not None, "label_ref": label_ref}
+            # True: seen in the label folder; False: looked and not there; None: couldn't check.
+            has_label = True if label_ref is not None else (False if located is not None else None)
+            after = {"has_label": has_label, "label_ref": label_ref}
             undo: Any = (
                 {"tool": "remove_label", "refs": [label_ref]}
                 if label_ref
@@ -664,6 +666,7 @@ class Mailer:
                             }
                         if s.open(lf, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {lf.name} changed during the call")
+                    had_deleted = "\\deleted" in {f.lower() for f in t.flags}
                     b.wrote = True
                     b.inflight = self._inflight(
                         "remove_label",
@@ -681,6 +684,8 @@ class Mailer:
                                 s.uid_expunge(uid)
                             except MailError as e:
                                 expunge_error = _err(e)
+                                if had_deleted:  # \Deleted was already set before this call: leave it
+                                    raise
                                 try:
                                     s.uid_store(uid, "-FLAGS.SILENT", "\\Deleted")
                                 except MailError as e2:

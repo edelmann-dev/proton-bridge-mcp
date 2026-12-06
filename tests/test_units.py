@@ -281,3 +281,16 @@ def test_setup_commit_restores_old_pair_on_failure(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         cli._commit(Config(username="u", cert_fingerprint="NEW"), "NEW PEM")
     assert not cert_path().exists()
+
+
+def test_attached_multipart_is_metadata_only():
+    raw = (
+        b'Subject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="o"\r\n\r\n'
+        b"--o\r\nContent-Type: text/plain\r\n\r\nvisible\r\n"
+        b'--o\r\nContent-Type: multipart/alternative; boundary="i"\r\nContent-Disposition: attachment; filename="bundle"\r\n\r\n'
+        b"--i\r\nContent-Type: text/plain\r\n\r\nHIDDEN ATTACHED TEXT\r\n--i--\r\n"
+        b"--o--\r\n"
+    )
+    msg = parse_message(raw)
+    assert "visible" in msg["body"] and "HIDDEN" not in msg["body"]
+    assert [a["content_type"] for a in msg["attachments"]] == ["multipart/alternative"]

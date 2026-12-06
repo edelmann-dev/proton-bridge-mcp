@@ -230,8 +230,9 @@ def _filename(part: Message) -> str | None:
 
 
 def _leaves(part: Message) -> Iterator[Message]:
-    """Leaf parts of the message body, without descending into attached messages."""
-    if part.get_content_maintype() == "multipart" and part.is_multipart():
+    """Leaf parts of the message body, without descending into attached messages or attached multiparts."""
+    disposition = _clean_header(part.get("Content-Disposition")).split(";")[0].strip().lower()
+    if part.get_content_maintype() == "multipart" and part.is_multipart() and disposition != "attachment":
         for sub in part.get_payload():
             if isinstance(sub, Message):
                 yield from _leaves(sub)
@@ -248,8 +249,8 @@ def parse_message(raw: bytes) -> dict[str, Any]:
     attachments: list[dict[str, Any]] = []
     for part in _leaves(msg):
         ctype = part.get_content_type()
-        if ctype == "message/rfc822" or part.get_content_maintype() == "message":
-            # An attached/forwarded message: metadata only, never its text.
+        if part.get_content_maintype() in ("message", "multipart"):
+            # An attached/forwarded message or attached multipart: metadata only, never its text.
             if len(attachments) < MAX_ATTACHMENTS:
                 attachments.append(
                     {

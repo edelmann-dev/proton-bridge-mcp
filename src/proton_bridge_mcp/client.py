@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import imaplib
 import logging
 import re
 from collections.abc import Callable
@@ -123,14 +124,15 @@ class Session:
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
-        self._shutdown()
+        # After a transport or protocol failure the stream may be out of sync: just close it.
+        self._shutdown(clean=not isinstance(exc, (OSError, imaplib.IMAP4.error)))
 
-    def _shutdown(self) -> None:
+    def _shutdown(self, clean: bool = True) -> None:
         imap, self.imap = self.imap, None
         if imap is None:
             return
         try:
-            if imap.state in ("AUTH", "SELECTED"):
+            if clean and imap.state in ("AUTH", "SELECTED"):
                 imap.logout()  # LOGOUT never expunges (CLOSE would; we never send it)
             else:
                 imap.shutdown()
