@@ -1,0 +1,53 @@
+[project]
+name = "proton-bridge-mcp"
+version = "0.0.0"
+description = "Local MCP server for Proton Mail via Proton Mail Bridge: read-only by default, opt-in reversible triage"
+authors = [{ name = "edelmann-dev" }]
+readme = "README.md"
+license = "MIT"
+classifiers = ["Private :: Do Not Upload"]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3,<3",
+    "platformdirs>=4.14.9",
+]
+
+[project.scripts]
+proton-bridge-mcp = "proton_bridge_mcp:main"
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "cryptography>=51.0.1",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+    "trustme>=1.2.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: runs against the real Proton Mail Bridge (opt-in: PBM_LIVE=1)"]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "C4", "SIM", "RUF", "PT", "ASYNC"]
+ignore = ["E501", "S101", "RUF001", "RUF002", "RUF003", "SIM105", "SIM117", "PT011", "B017", "PT012", "PT018"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "BLE", "B", "PT006", "PT007"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src"]
