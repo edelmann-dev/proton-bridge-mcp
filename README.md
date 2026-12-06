@@ -213,9 +213,22 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` and res
 ```
 
 Until `proton-bridge-mcp setup` has run, the server still starts and every tool answers with that hint.
-Change the mode with `proton-bridge-mcp mode …`, then restart Claude Desktop. Claude Desktop lists the
-server under Settings → Connectors; where it offers per-tool permission controls, keep the write tools
-on "Needs approval". The tool annotations (read-only, destructive for `trash`) are there for it to use.
+Change the mode with `proton-bridge-mcp mode …`, then restart Claude Desktop.
+
+Claude Desktop lists the server under Settings → Connectors → proton-mail → Permissions, with a
+setting per tool (Always allow / Needs approval / Blocked). It groups them from the tool annotations:
+the three read tools under "Read-only tools", and in triage mode the nine write tools under
+"Write/delete tools". Keep the write tools on "Needs approval" (set `trash` to "Blocked" if you never
+want it), and use Manual mode for chats that may write: in Auto mode Desktop's automated check may run
+a "Needs approval" tool without asking.
+
+## Triage workflow
+
+[`docs/triage.md`](docs/triage.md) sets triage mode up as a queue: Claude reads the Inbox, reports what
+needs you with a recommendation per message, and highlights it with two labels it may set freely
+(`Claude: Action`, `Claude: Read`), while archiving and moving stay behind your approval. It includes
+permission presets for this workflow and a ready-to-use `/mail-triage` skill for Claude Code
+([`examples/claude-code/skills/mail-triage/`](examples/claude-code/skills/mail-triage/SKILL.md)).
 
 ## How actions map to Proton (Bridge semantics)
 
