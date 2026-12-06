@@ -7,6 +7,7 @@ outcome, and how to undo it. Never message bodies.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from datetime import UTC, datetime
@@ -32,6 +33,8 @@ class AuditLog:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
+            # Claude Code and Claude Desktop may each run a server process: lock across processes.
+            fcntl.flock(fd, fcntl.LOCK_EX)
             data = line.encode("utf-8")
             while data:  # os.write may write only part of the buffer
                 written = os.write(fd, data)

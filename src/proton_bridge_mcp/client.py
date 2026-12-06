@@ -116,8 +116,8 @@ class Session:
             check_peer(imap.sock, self.cfg.cert_fingerprint)  # type: ignore[arg-type]
             imap.login(self.cfg.username, self._password_provider(self.cfg.username))
             self._load_folders()
-        except BaseException:
-            self._shutdown()
+        except BaseException as e:
+            self._shutdown(clean=not isinstance(e, (OSError, imaplib.IMAP4.error)))
             raise
         return self
 

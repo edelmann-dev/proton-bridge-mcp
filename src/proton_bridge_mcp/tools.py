@@ -272,10 +272,10 @@ class Mailer:
     @staticmethod
     def _group(refs: list[MessageRef]) -> dict[str, list[MessageRef]]:
         groups: dict[str, list[MessageRef]] = {}
-        seen: set[tuple[str, int]] = set()
+        seen: set[tuple[str, int, int]] = set()
         for r in refs:
-            if (r.folder, r.uid) not in seen:
-                seen.add((r.folder, r.uid))
+            if (_fkey(r.folder), r.uidvalidity, r.uid) not in seen:
+                seen.add((_fkey(r.folder), r.uidvalidity, r.uid))
                 groups.setdefault(r.folder, []).append(r)
         return groups
 
@@ -560,7 +560,7 @@ class Mailer:
             luv, new_uid = _new_location(copyuid, located)
             label_ref = _ref(lf.name, luv, new_uid) if new_uid is not None and luv is not None else None
             # True: seen in the label folder; False: looked and not there; None: couldn't check.
-            has_label = True if label_ref is not None else (False if located is not None else None)
+            has_label = None if located is None else bool(located[1])
             after = {"has_label": has_label, "label_ref": label_ref}
             undo: Any = (
                 {"tool": "remove_label", "refs": [label_ref]}

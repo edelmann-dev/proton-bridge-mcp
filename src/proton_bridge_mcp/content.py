@@ -254,7 +254,8 @@ def parse_message(raw: bytes) -> dict[str, Any]:
             if len(attachments) < MAX_ATTACHMENTS:
                 attachments.append(
                     {
-                        "filename": _filename(part) or "(attached message)",
+                        "filename": _filename(part)
+                        or ("(attached message)" if part.get_content_maintype() == "message" else "(unnamed)"),
                         "content_type": ctype,
                         "size_bytes": len(part.as_bytes()),
                     }

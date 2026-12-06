@@ -294,3 +294,31 @@ def test_attached_multipart_is_metadata_only():
     msg = parse_message(raw)
     assert "visible" in msg["body"] and "HIDDEN" not in msg["body"]
     assert [a["content_type"] for a in msg["attachments"]] == ["multipart/alternative"]
+
+
+def test_audit_appends_from_several_processes_stay_whole(tmp_path):
+    import json
+    import multiprocessing
+
+    path = tmp_path / "audit.jsonl"
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_append_many, args=(str(path), i)) for i in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(30)
+    lines = path.read_text().splitlines()
+    assert len(lines) == 4 * 50
+    assert all(json.loads(x)["pad"] == "z" * 3000 for x in lines)
+
+
+def _append_many(path: str, n: int) -> None:
+    import os
+
+    from proton_bridge_mcp.audit import AuditLog
+
+    real = os.write
+    os.write = lambda fd, data: real(fd, data[:512])  # force short writes
+    log = AuditLog(Path(path))
+    for i in range(50):
+        log.write({"proc": n, "i": i, "pad": "z" * 3000})

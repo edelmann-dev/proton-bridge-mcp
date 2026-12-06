@@ -152,7 +152,9 @@ def cmd_setup(_: argparse.Namespace) -> int:
     # Test the new settings before they replace a working configuration.
     print("\nTesting the connection (read-only)...")
     if _check(replace(cfg, mode=Mode.READ_ONLY), pem) != 0:
-        _err("Nothing was saved. Check the username/password in Bridge and run setup again.")
+        _err(
+            "The config and certificate were not saved (a replaced Keychain password was). Check the Bridge username/password and run setup again."
+        )
         return 1
     _commit(cfg, pem)
     print("\nDone. Restart Claude Desktop (Claude Code picks it up in new sessions).")
