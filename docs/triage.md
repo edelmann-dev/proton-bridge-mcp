@@ -46,7 +46,7 @@ are what a malicious email would want, because they hide mail. So:
 | Tool | Setting | Why |
 |---|---|---|
 | `list_folders`, `search_messages`, `read_message` | Always allow | read-only |
-| `add_label` | Always allow (or Needs approval, if you prefer) | only adds a highlight |
+| `add_label` | Always allow (or Needs approval, if you prefer) | only adds a highlight; note it can apply any existing label, not just the two triage labels (the skill uses only those) |
 | `remove_label` | Needs approval | it isn't limited to the two triage labels, so it could strip your own labels or un-highlight something |
 | `flag`, `unflag` | Needs approval | your stars stay yours |
 | `mark_read`, `mark_unread` | Needs approval | read state is your signal |
@@ -88,11 +88,13 @@ restart Claude Desktop or start a new Claude Code session.
 ## The `/mail-triage` skill (Claude Code)
 
 [`examples/claude-code/skills/mail-triage/SKILL.md`](../examples/claude-code/skills/mail-triage/SKILL.md)
-holds the rules above, so every run is consistent. Install it once:
+holds the rules above, so every run is consistent. Install it once from the Homebrew tap's copy of this
+repository (run `brew update` first so it is current):
 
 ```sh
 mkdir -p ~/.claude/skills/mail-triage
-cp examples/claude-code/skills/mail-triage/SKILL.md ~/.claude/skills/mail-triage/
+cp "$(brew --repo edelmann-dev/proton-bridge-mcp)/examples/claude-code/skills/mail-triage/SKILL.md" \
+  ~/.claude/skills/mail-triage/
 ```
 
 Then, in Claude Code:
@@ -113,6 +115,9 @@ it.
 
 - Search can't exclude messages that already carry a label. Claude checks the label folders and skips
   what's already there, and a date window ("since yesterday") keeps repeat runs short.
+- A search returns only the newest `max_results` matches (25 by default, configurable up to 100 in
+  `config.toml`) and reports the total. The skill searches one day at a time and narrows a busy day
+  (unread only, or by sender), and says how many messages it couldn't cover.
 - Starred and label views in Bridge can take 10 to 40 seconds to reflect a change made a moment ago.
   The change itself is immediate.
 - At most 25 messages per write call; Claude batches larger sets.

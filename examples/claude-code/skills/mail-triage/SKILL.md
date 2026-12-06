@@ -38,11 +38,15 @@ Suspected phishing is never Action. List it in its own section so the user can r
 
 ## Steps
 
-1. **Scope.** Default: INBOX, received in the last 3 days (`since`). If the user gave a date, "only
-   unread", or a folder, use that. Use `search_messages` with `limit` 25 and page through older dates
-   if there are more. Say how many messages you looked at.
-2. **Skip what's done.** Search `Labels/Claude: Action` and `Labels/Claude: Read` for the same window
-   and skip messages whose Message-ID is already there.
+1. **Scope.** Default: INBOX, received in the last 3 days. If the user gave a date, "only unread", or
+   a folder, use that. A search returns only the newest `limit` matches (at most the configured
+   `max_results`, 25 by default) and says how many matched in total (`total_matches`). So search one
+   day at a time (`since` = that day, `before` = the next day). If a day still has more matches than
+   were returned, narrow it (`unread_only`, or by sender) and tell the user how many you could not
+   look at; they can raise `max_results` (up to 100) in the config. Say how many messages you looked
+   at.
+2. **Skip what's done.** Search `Labels/Claude: Action` and `Labels/Claude: Read` with the same
+   per-day windows (same narrowing if needed) and skip messages whose Message-ID is already there.
 3. **Read.** For each remaining message, decide from the headers when that's enough (an obvious
    newsletter or notification). Otherwise `read_message` with `max_body_chars` around 4000.
 4. **Classify** each message as Action, Read, Archive candidate or Leave, with a one-line reason.
@@ -61,7 +65,8 @@ Suspected phishing is never Action. List it in its own section so the user can r
    ```
 
 6. **Label.** Apply `add_label` with `Claude: Action` / `Claude: Read` to the classified messages, using
-   their INBOX refs, in batches of at most 25. Report what was labelled.
+   the refs exactly as `search_messages` returned them (folder, uidvalidity, uid), in batches of at
+   most 25. Use no other label. Report what was labelled.
 7. **Propose, don't do.** If archive candidates were requested, list the batch and ask before calling
    `archive`. Ask again for each later batch.
 8. **Finish** with a short summary: counts per class, what changed, and how to undo it (`remove_label`
