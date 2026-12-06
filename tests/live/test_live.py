@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -115,6 +117,15 @@ def state(m: Mailer, folder: str) -> list[dict[str, Any]]:
     return m.search_messages(folder=folder, subject=SUBJECT, limit=5)["messages"]
 
 
+def eventually(check: Callable[[], bool], what: str, timeout: float = 120.0) -> None:
+    """Bridge updates derived mailboxes (e.g. Starred) when Proton's event arrives, seconds later."""
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out after {timeout:.0f}s waiting for: {what}")
+        time.sleep(2)
+
+
 def check_audit(tool: str, message_id: str) -> None:
     last = audit_tail()[0]
     assert last["tool"] == tool and last["message_id"] == message_id, last
@@ -140,10 +151,11 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     assert r["results"][0]["outcome"] == "changed"
     check_audit("flag", mid)
     assert state(m, "INBOX")[0]["flagged"] is True
-    assert len(state(m, "Starred")) == 1
+    eventually(lambda: len(state(m, "Starred")) == 1, "the message to appear in Starred")
     m.unflag([ref])
     check_audit("unflag", mid)
     assert state(m, "INBOX")[0]["flagged"] is False
+    eventually(lambda: state(m, "Starred") == [], "the message to leave Starred")
 
     # label
     labels = [f["name"] for f in m.list_folders()["folders"] if f["kind"] == "label"]
@@ -153,13 +165,14 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
         res = r["results"][0]
         assert res["outcome"] == "labelled", res
         check_audit("add_label", mid)
-        assert len(state(m, label if label.startswith("Labels/") else f"Labels/{label}")) == 1
+        label_folder = label if label.startswith("Labels/") else f"Labels/{label}"
+        eventually(lambda: len(state(m, label_folder)) == 1, f"the message to appear in {label_folder}")
         assert len(state(m, "INBOX")) == 1  # still in INBOX
         undo = res["undo"]
         rr = m.remove_label([MessageRef(**x) for x in undo["refs"]])
         assert rr["results"][0]["outcome"] == "label removed", rr
         check_audit("remove_label", mid)
-        assert state(m, undo["refs"][0]["folder"]) == []
+        eventually(lambda: state(m, undo["refs"][0]["folder"]) == [], "the label to be removed")
         assert len(state(m, "INBOX")) == 1
     else:
         print("\nno labels exist; label add/remove not exercised live")
@@ -169,13 +182,13 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     res = r["results"][0]
     assert res["outcome"] == "moved", res
     check_audit("archive", mid)
-    assert state(m, "INBOX") == [] and len(state(m, "Archive")) == 1
+    eventually(lambda: state(m, "INBOX") == [] and len(state(m, "Archive")) == 1, "the move to Archive")
     undo = res["undo"]
     back = m.move_to_folder([MessageRef(**x) for x in undo["refs"]], undo["target"])
     assert back["results"][0]["outcome"] == "moved"
     check_audit("move_to_folder", mid)
+    eventually(lambda: len(state(m, "INBOX")) == 1 and state(m, "Archive") == [], "the move back to INBOX")
     inbox = state(m, "INBOX")
-    assert len(inbox) == 1 and state(m, "Archive") == []
     ref = MessageRef(**inbox[0]["ref"])
 
     # trash + undo: lands in Trash, still in All Mail (not deleted), comes back
@@ -183,12 +196,12 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     res = r["results"][0]
     assert res["outcome"] == "moved" and res["after"]["folder"] == "Trash", res
     check_audit("trash", mid)
-    assert state(m, "INBOX") == [] and len(state(m, "Trash")) == 1
-    assert len(state(m, "All Mail")) == 1
+    eventually(lambda: state(m, "INBOX") == [] and len(state(m, "Trash")) == 1, "the move to Trash")
+    assert len(state(m, "All Mail")) == 1  # still exists: not deleted
     undo = res["undo"]
     back = m.move_to_folder([MessageRef(**x) for x in undo["refs"]], undo["target"])
     assert back["results"][0]["outcome"] == "moved"
     check_audit("move_to_folder", mid)
+    eventually(lambda: len(state(m, "INBOX")) == 1 and state(m, "Trash") == [], "the move back from Trash")
     final = state(m, "INBOX")
-    assert len(final) == 1 and state(m, "Trash") == []
     assert final[0]["unread"] is start["unread"] and final[0]["flagged"] is False
