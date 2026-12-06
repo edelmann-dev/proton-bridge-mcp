@@ -123,3 +123,23 @@ async def test_stdio_entry_point(bridge, tmp_path, mode, count):
         res = await c.call_tool("list_folders", {})
         assert res.is_error
         assert "setup" in res.content[0].text or "Keychain" in res.content[0].text
+
+
+async def test_stdio_serves_read_tools_before_setup(tmp_path):
+    """Without a config the server still starts (read tools only) and every call says to run setup."""
+    import sys
+
+    from mcp import Client, StdioServerParameters
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", "from proton_bridge_mcp import main; main()", "serve"],
+        env={
+            "PROTON_BRIDGE_MCP_CONFIG_DIR": str(tmp_path / "none"),
+            "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs"),
+        },
+    )
+    async with Client(params) as c:
+        assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
+        res = await c.call_tool("list_folders", {})
+        assert res.is_error and "proton-bridge-mcp setup" in res.content[0].text
