@@ -35,13 +35,13 @@ source with `git` at the release tag, and git uses your existing GitHub credenti
 Keychain helper), so this repo can be its own tap with no second repo and no token. The formula
 installs the dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a
 private virtualenv on Homebrew's Python, so you get exactly what CI tested. Dependency updates flow
-as: Dependabot updates `uv.lock` → CI → merge → release-please cuts a release and bumps the
+as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a release and bumps the
 formula's tag → `brew upgrade`. If Homebrew ever stops allowing network access while building
 formulae, use the fallback, which installs the same tag with uv (dependencies are resolved at
 install time instead of from the lock):
 
 ```sh
-uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.0.0  # x-release-please-version
+uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.0.0  # the latest release tag
 ```
 
 ## Set up (once, in a terminal)
@@ -300,8 +300,10 @@ action, checks it in Proton and the audit log, and undoes it.
 - Security (`security.yml`): pip-audit of `uv.lock`, gitleaks over full history, zizmor on workflows;
   on PRs, on `main` and weekly. Dependabot (weekly, with a cooldown) for Python and GitHub Actions;
   Dependabot alerts and security updates are on.
-- Releases (`release.yml`): release-please reads Conventional Commits, keeps a release PR with the
-  version bump (pyproject, `uv.lock`, formula) and changelog; merging it tags `vX.Y.Z` and publishes
-  the GitHub release.
+- Releases (`release.yml`): on every push to `main`, python-semantic-release reads the Conventional
+  Commits since the last tag (`feat` → minor, `fix`/`perf` → patch), and if a release is due bumps
+  pyproject, `uv.lock`, the formula and the uv line above, updates `CHANGELOG.md`, commits
+  `chore(release): vX.Y.Z`, tags it and publishes the GitHub release. (No release PR: the org doesn't
+  allow GitHub Actions to open pull requests.)
 - Not available for private repos on the org's GitHub Free plan, so not enabled: secret scanning and
   push protection, code scanning, rulesets/branch protection.
