@@ -233,10 +233,10 @@ class Mailer:
                 if b.inflight is not None:
                     b.results.append(b.inflight(err))
                 b.results += [finish(err) for finish in b.awaiting.values()]
-                handled = {(r["ref"]["folder"], r["ref"]["uid"]) for r in b.results}
+                handled = {(_fkey(r["ref"]["folder"]), r["ref"]["uid"]) for r in b.results}
                 for r in refs:
-                    if (r.folder, r.uid) not in handled:
-                        handled.add((r.folder, r.uid))
+                    if (_fkey(r.folder), r.uid) not in handled:
+                        handled.add((_fkey(r.folder), r.uid))
                         b.results.append(
                             {"ref": r.model_dump(), "outcome": "not attempted", "reason": f"the call stopped: {err}"}
                         )
@@ -762,6 +762,11 @@ def _new_location(
     if copyuid:
         return copyuid
     return None, None
+
+
+def _fkey(folder: str) -> str:
+    """Folder name as Session.folder resolves it (INBOX is case-insensitive)."""
+    return "INBOX" if folder.upper() == "INBOX" else folder
 
 
 def _err(e: BaseException) -> str:
