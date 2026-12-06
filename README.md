@@ -17,9 +17,10 @@ only if you opt in, do a few reversible "triage" actions.
 ## Install
 
 ```sh
-brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp
-brew install proton-bridge-mcp
+brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp && brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew install proton-bridge-mcp
 ```
+
+(`brew trust` is Homebrew's opt-in for formulae from third-party taps; it trusts only this formula.)
 
 Upgrade:
 
@@ -30,9 +31,10 @@ brew update && brew upgrade proton-bridge-mcp
 Uninstall: `brew uninstall proton-bridge-mcp && brew untap edelmann-dev/proton-bridge-mcp`.
 
 **Why Homebrew from this repo.** The repository is private, so release tarballs can't be downloaded
-without a token. The formula in [`Formula/`](Formula/proton-bridge-mcp.rb) therefore fetches the
-source with `git` at the release tag, and git uses your existing GitHub credentials (the macOS
-Keychain helper), so this repo can be its own tap with no second repo and no token. The formula
+without a token, and Homebrew's sandboxed downloads can't use your GitHub credentials. But `brew tap`
+and `brew update` clone and fetch this repo with your own git credentials, so the formula in
+[`Formula/`](Formula/proton-bridge-mcp.rb) builds from that local tap clone at the release tag: this
+repo is its own tap, with no second repo and no token. The formula
 installs the dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a
 private virtualenv on Homebrew's Python, so you get exactly what CI tested. Dependency updates flow
 as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a patch release and bumps

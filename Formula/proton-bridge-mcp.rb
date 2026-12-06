@@ -1,17 +1,21 @@
 # Homebrew formula for proton-bridge-mcp. This repository is its own tap:
 #
 #   brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp
+#   brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp
 #   brew install proton-bridge-mcp
 #
-# The repo is private, so the source comes from a git clone (which uses your
-# own git credentials) rather than a release tarball (which would need a token).
+# The repo is private, so there is no tarball to download without a token, and
+# Homebrew's sandboxed git fetch can't use your GitHub credentials. `brew tap`
+# and `brew update` clone/fetch this repo with your own git credentials, so the
+# formula builds from that local tap clone at the release tag.
 # Dependencies are installed from the committed, hash-pinned uv.lock, so what
 # CI tested is what gets installed. The release workflow bumps both version lines.
 class ProtonBridgeMcp < Formula
   desc "Local MCP server for Proton Mail via Proton Mail Bridge (read-only by default)"
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
-  url "https://github.com/edelmann-dev/proton-bridge-mcp.git",
-      tag: "v0.1.0"
+  url "file://#{Tap.fetch("edelmann-dev/proton-bridge-mcp").path}",
+      using: :git,
+      tag:   "v0.1.0"
   version "0.1.0"
   license "MIT"
 
