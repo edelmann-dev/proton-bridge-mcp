@@ -5,7 +5,7 @@
 #   brew install proton-bridge-mcp
 #
 # The formula builds from the local tap clone at the release tag: `brew tap` and
-# `brew update` keep that clone current, so no download (or token) is needed.
+# `brew update` keep that clone current, so no source download (or token) is needed.
 # Dependencies are installed from the committed, hash-pinned uv.lock, so what
 # CI tested is what gets installed. The release workflow bumps both version lines.
 class ProtonBridgeMcp < Formula

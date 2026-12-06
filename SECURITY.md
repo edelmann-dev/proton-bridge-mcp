@@ -24,6 +24,8 @@ Only the latest release receives security fixes.
 In scope: this repository's code, packaging and release workflows, and its documentation where following it as
 written leads to an insecure setup.
 
-Out of scope: Proton Mail Bridge and Proton's services (report those to Proton), the MCP clients (Claude Code,
-Claude Desktop, …), and attacks that need root or the Bridge password on the user's machine. See the security model
-in the README for what this project does and doesn't protect against.
+Out of scope: Proton Mail Bridge and Proton's services (report those to Proton); the MCP clients (Claude Code,
+Claude Desktop, …); attacks that need local code execution as the user (or root) or already have the Bridge
+password; and a model choosing to follow instructions inside untrusted email despite the server's markers (bypasses
+of the markers or the sanitization themselves are in scope). See the
+[security model](README.md#security-model) for what this project does and doesn't protect against.

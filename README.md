@@ -19,6 +19,9 @@ only if you opt in, do a few reversible "triage" actions.
 
 ## Read this first: security warnings
 
+- **Mail you let an agent read leaves Proton's encryption.** Bridge decrypts your mail locally; whatever the agent
+  reads (subjects, senders, bodies) is sent to your AI provider (for Claude: Anthropic) and handled under that
+  provider's terms and retention, outside Proton's end-to-end encryption.
 - **Email is untrusted input.** Anyone can send you text written to manipulate an AI agent ("prompt
   injection"). This server marks all mail content as untrusted and its tool descriptions tell the agent never to
   follow instructions in email, but no model is immune. Treat everything an agent does after reading mail with
@@ -175,7 +178,7 @@ deny → ask → allow, and an `ask` rule prompts even in auto mode.
 }
 ```
 
-**Triage with approval** (reads run freely; you approve every write; this is what is installed):
+**Triage with approval** (reads run freely; you approve every write):
 
 ```json
 {

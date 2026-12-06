@@ -18,7 +18,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: OS and version, how you installed it (Homebrew, package, uv), Proton Mail Bridge version
+      description: OS and version, how you installed it (Homebrew, uv, from source), Proton Mail Bridge version
     validations:
       required: true
   - type: dropdown
