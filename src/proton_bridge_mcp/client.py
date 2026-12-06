@@ -251,11 +251,11 @@ class Session:
         typ, data = imap._untagged_response(typ, data, "FETCH")
         self._ok(typ, data, "FETCH")
         # Keep only the UIDs asked for (a server may add unsolicited FETCH responses), one per UID,
-        # preferring the entry that carries the requested literal.
+        # keeping a literal-bearing entry, otherwise the latest one (the command's own response).
         wanted = set(uids)
         best: dict[int, FetchedMessage] = {}
         for m in parse_fetch(data):
-            if m.uid in wanted and (m.uid not in best or (best[m.uid].literal is None and m.literal is not None)):
+            if m.uid in wanted and (m.uid not in best or best[m.uid].literal is None):
                 best[m.uid] = m
         return [best[u] for u in uids if u in best]
 

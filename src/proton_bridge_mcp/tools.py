@@ -341,7 +341,7 @@ class Mailer:
                         else f"Star the message again ({undo_tool}) using a ref from its folder."
                     )
                     results.append(self._record(tool, t, outcome, before, after, undo))
-        return self._summary(tool, results, f"Call {undo_tool} with the same refs.")
+        return self._summary(tool, results, "Each result's `undo` names the call that reverts it.")
 
     def mark_read(self, refs: list[MessageRef]) -> dict[str, Any]:
         return self._set_flag("mark_read", refs, "\\Seen", True, "mark_unread")
