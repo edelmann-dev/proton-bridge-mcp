@@ -212,8 +212,10 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` and res
 }
 ```
 
-Claude Desktop then lists the server under Settings → Connectors with per-tool permission controls;
-leave the write tools on "Needs approval".
+Until `proton-bridge-mcp setup` has run, the server still starts and every tool answers with that hint.
+Change the mode with `proton-bridge-mcp mode …`, then restart Claude Desktop. Claude Desktop lists the
+server under Settings → Connectors; where it offers per-tool permission controls, keep the write tools
+on "Needs approval". The tool annotations (read-only, destructive for `trash`) are there for it to use.
 
 ## How actions map to Proton (Bridge semantics)
 
