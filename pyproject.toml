@@ -1,6 +1,6 @@
 [project]
 name = "proton-bridge-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local MCP server for Proton Mail via Proton Mail Bridge: read-only by default, opt-in reversible triage"
 authors = [{ name = "edelmann-dev" }]
 readme = "README.md"
