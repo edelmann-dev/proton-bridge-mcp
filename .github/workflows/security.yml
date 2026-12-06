@@ -1,10 +1,8 @@
 # Security gates: dependency vulnerabilities (pip-audit), committed secrets
 # (gitleaks), workflow static analysis (zizmor).
 #
-# The org is on GitHub Free, so for this private repo GitHub's own secret
-# scanning, push protection and code scanning are unavailable; gitleaks and
-# zizmor stand in. Runs on PRs, on main, and weekly: advisories land against
-# code that isn't changing.
+# These complement GitHub's own secret scanning and code scanning. Runs on PRs,
+# on main, and weekly: advisories land against code that isn't changing.
 
 name: security
 

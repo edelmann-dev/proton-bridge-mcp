@@ -4,10 +4,8 @@
 #   brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp
 #   brew install proton-bridge-mcp
 #
-# The repo is private, so there is no tarball to download without a token, and
-# Homebrew's sandboxed git fetch can't use your GitHub credentials. `brew tap`
-# and `brew update` clone/fetch this repo with your own git credentials, so the
-# formula builds from that local tap clone at the release tag.
+# The formula builds from the local tap clone at the release tag: `brew tap` and
+# `brew update` keep that clone current, so no download (or token) is needed.
 # Dependencies are installed from the committed, hash-pinned uv.lock, so what
 # CI tested is what gets installed. The release workflow bumps both version lines.
 class ProtonBridgeMcp < Formula

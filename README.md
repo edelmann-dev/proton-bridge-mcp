@@ -1,5 +1,8 @@
 # proton-bridge-mcp
 
+> **Not affiliated with or endorsed by Proton AG.** Proton, Proton Mail and Proton Mail Bridge are trademarks of
+> Proton AG. This is an independent, community project that talks to the Bridge app you run yourself.
+
 A small, local [MCP](https://modelcontextprotocol.io) server that lets Claude read your Proton Mail
 mailbox through [Proton Mail Bridge](https://proton.me/mail/bridge) running on your Mac, and,
 only if you opt in, do a few reversible "triage" actions.
@@ -13,6 +16,25 @@ only if you opt in, do a few reversible "triage" actions.
   folders, creating/renaming/deleting folders or labels, and `APPEND` (drafts). Enforced by an
   allowlist of IMAP commands, with tests.
 - Loopback only, TLS pinned to Bridge's own certificate, password in the macOS Keychain.
+
+## Read this first: security warnings
+
+- **Email is untrusted input.** Anyone can send you text written to manipulate an AI agent ("prompt
+  injection"). This server marks all mail content as untrusted and its tool descriptions tell the agent never to
+  follow instructions in email, but no model is immune. Treat everything an agent does after reading mail with
+  the same caution as anything a stranger asked it to do.
+- **Reading is a risk on its own.** An agent that reads your mail while it also has other powerful tools (a shell,
+  web access, file access, other connectors) could be steered into leaking or acting on what it read. Give mail
+  access to agents with as few other capabilities as practical, and use per-tool permissions.
+- **This server can't stop other software on your machine.** Read-only mode stops *this server* from changing mail.
+  Anything that obtains the Bridge password (for example a shell running as your user, which can read the macOS
+  Keychain item without a prompt) can talk to Bridge directly, with full access. Bridge has no read-only accounts.
+- **Triage mode changes your mailbox.** It's opt-in, reversible and narrow, but an injected email could still
+  influence labels, read state, stars or moves. Keep write tools on "ask before each use", and don't let an agent act
+  on mail unattended unless you've limited what it can do.
+- **Proton Mail Bridge holds your session.** Whoever controls the machine Bridge runs on controls your mailbox.
+
+See [Security model](#security-model) for the details and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Install
 
@@ -32,11 +54,10 @@ brew update && brew upgrade proton-bridge-mcp
 
 Uninstall: `brew uninstall proton-bridge-mcp && brew untrust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew untap edelmann-dev/proton-bridge-mcp`.
 
-**Why Homebrew from this repo.** The repository is private, so release tarballs can't be downloaded
-without a token, and Homebrew's sandboxed downloads can't use your GitHub credentials. But `brew tap`
-and `brew update` clone and fetch this repo with your own git credentials, so the formula in
-[`Formula/`](Formula/proton-bridge-mcp.rb) builds from that local tap clone at the release tag: this
-repo is its own tap, with no second repo and no token. The formula
+**Why Homebrew from this repo.** This repo is its own tap: `brew tap` and `brew update` clone and fetch it,
+and the formula in [`Formula/`](Formula/proton-bridge-mcp.rb) builds from that local tap clone at the
+release tag, with no second repo and no token (it also works for private forks). It is a third-party tap,
+not part of homebrew-core. The formula
 installs the dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a
 private virtualenv on Homebrew's Python, so you get exactly what CI tested. Dependency updates flow
 as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a patch release and bumps
@@ -326,5 +347,5 @@ action, checks it in Proton and the audit log, and undoes it.
   pyproject, `uv.lock`, the formula and the uv line above, updates `CHANGELOG.md`, commits
   `chore(release): vX.Y.Z`, tags it and publishes the GitHub release. (No release PR: the org doesn't
   allow GitHub Actions to open pull requests.)
-- Not available for private repos on the org's GitHub Free plan, so not enabled: secret scanning and
-  push protection, code scanning, rulesets/branch protection.
+- Workflows on pull requests from forks run only after a maintainer approves them, and never receive secrets.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.
