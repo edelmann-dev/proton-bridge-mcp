@@ -1,0 +1,287 @@
+"""Triage mode against the fake Bridge: every action, its undo, and the safety invariants."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from proton_bridge_mcp.client import MailError
+from proton_bridge_mcp.guard import TRIAGE_COMMANDS
+from proton_bridge_mcp.tools import Mailer, MessageRef
+
+from .conftest import Sessions
+from .fakebridge import FakeBridge
+
+
+def ref_of(bridge: FakeBridge, mailer: Mailer, folder: str, gid: str) -> MessageRef:
+    uid = bridge.uid(folder, gid)
+    uv = bridge.mailboxes[FakeBridge._wire(folder)].uidvalidity
+    return MessageRef(folder=folder, uidvalidity=uv, uid=uid)
+
+
+def assert_invariants(bridge: FakeBridge, sessions: Sessions, given: dict[str, set[int]]) -> None:
+    """Only allowlisted commands, writes only to given UIDs (per mailbox), nothing ever perma-deleted."""
+    selected: str | None = None
+    for cmd in sessions.sent:
+        assert cmd[0] in TRIAGE_COMMANDS, cmd
+        if cmd[0] in ("SELECT", "EXAMINE"):
+            selected = cmd[1].strip('"')
+        if cmd[0] == "UID" and cmd[1] in ("STORE", "COPY", "MOVE", "EXPUNGE"):
+            assert selected is not None
+            uids = {int(u) for u in cmd[2].split(",")}
+            assert uids <= given.get(selected, set()), (cmd, selected, given)
+    for _, line in bridge.log:
+        head = line.split()[:1]
+        assert head and head[0].upper() not in {"CLOSE", "EXPUNGE", "APPEND", "CREATE", "DELETE", "RENAME"}, line
+    assert bridge.perma_deleted == []
+
+
+def audit_lines(mailer: Mailer) -> list[dict[str, Any]]:
+    path = mailer.audit.path
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_mark_read_unread_and_undo(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("Read me", body="SECRET BODY TEXT")
+    other = bridge.add("Leave me")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+
+    res = mailer.mark_read([ref])
+    assert res["counts"] == {"changed": 1}
+    r = res["results"][0]
+    assert r["before"]["unread"] is True and r["after"]["unread"] is False
+    assert r["undo"] == {"tool": "mark_unread", "refs": [ref.model_dump()]}
+    assert bridge.msgs[gid].seen and not bridge.msgs[other].seen
+
+    assert mailer.mark_read([ref])["counts"] == {"unchanged": 1}  # idempotent
+    assert mailer.mark_unread([ref])["counts"] == {"changed": 1}
+    assert not bridge.msgs[gid].seen
+
+    log = audit_lines(mailer)
+    assert [e["tool"] for e in log] == ["mark_read", "mark_unread"]
+    assert log[0]["subject"] == "Read me" and log[0]["message_id"].startswith("<")
+    assert "SECRET BODY TEXT" not in mailer.audit.path.read_text()
+    assert_invariants(bridge, sessions, {"INBOX": {ref.uid}})
+
+
+def test_flag_unflag(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("Star me")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+    assert mailer.flag([ref])["counts"] == {"changed": 1}
+    assert bridge.msgs[gid].flagged and "Starred" in bridge.where(gid)
+    assert mailer.unflag([ref])["counts"] == {"changed": 1}
+    assert not bridge.msgs[gid].flagged
+    assert_invariants(bridge, sessions, {"INBOX": {ref.uid}})
+
+
+def test_archive_and_undo(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("Archive me", labels=("Labels/Work",))
+    keep = bridge.add("Stay")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+
+    res = mailer.archive([ref])
+    r = res["results"][0]
+    assert r["outcome"] == "moved"
+    assert bridge.msgs[gid].folder == "Archive" and "Labels/Work" in bridge.msgs[gid].labels  # label kept
+    assert bridge.msgs[keep].folder == "INBOX"
+    undo = r["undo"]
+    assert undo["tool"] == "move_to_folder" and undo["target"] == "INBOX"
+    assert undo["refs"][0]["uid"] == bridge.uid("Archive", gid)
+
+    back = mailer.move_to_folder([MessageRef(**undo["refs"][0])], undo["target"])
+    assert back["results"][0]["outcome"] == "moved"
+    assert bridge.msgs[gid].folder == "INBOX"
+    assert_invariants(bridge, sessions, {"INBOX": {ref.uid}, "Archive": {undo["refs"][0]["uid"]}})
+
+
+def test_trash_lands_in_trash_and_undo(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("Delete me")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+    r = mailer.trash([ref])["results"][0]
+    assert r["outcome"] == "moved" and r["after"]["folder"] == "Trash"
+    assert bridge.msgs[gid].folder == "Trash"
+    assert gid in bridge.msgs  # not deleted
+    back = mailer.move_to_folder([MessageRef(**r["undo"]["refs"][0])], "INBOX")
+    assert back["results"][0]["outcome"] == "moved" and bridge.msgs[gid].folder == "INBOX"
+    assert_invariants(bridge, sessions, {"INBOX": {ref.uid}, "Trash": {r["undo"]["refs"][0]["uid"]}})
+
+
+def test_trash_never_from_trash_or_label_views(bridge, triage):
+    """The paths that could permanently delete in real Bridge are refused before any command."""
+    mailer, sessions = triage
+    in_trash = bridge.add("Already trashed", folder="Trash")
+    labelled_in_trash = bridge.add("Trashed with label", folder="Trash", labels=("Labels/Work",))
+    res = mailer.trash([ref_of(bridge, mailer, "Trash", in_trash)])
+    assert res["results"][0]["outcome"] == "unchanged"
+    res = mailer.trash([ref_of(bridge, mailer, "Labels/Work", labelled_in_trash)])
+    assert res["results"][0]["outcome"] == "skipped"
+    res = mailer.trash([ref_of(bridge, mailer, "All Mail", in_trash)])
+    assert res["results"][0]["outcome"] == "skipped"
+    assert set(bridge.msgs) >= {in_trash, labelled_in_trash}
+    assert_invariants(bridge, sessions, {})
+
+
+def test_move_skips_message_already_in_target(bridge, triage):
+    """gluon would remove-then-add a message already in the target; we never send that MOVE."""
+    mailer, sessions = triage
+    gid = bridge.add("In inbox")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+    # Simulate a stale view: Trash already holds this exact message (same gluon ID).
+    bridge.msgs[gid].folder = "Trash"
+    bridge.sync("Trash")
+    bridge.msgs[gid].folder = "INBOX"
+    mb = bridge.mailboxes["Trash"]
+    real_members = bridge.members
+
+    def members(name: str) -> set[str]:
+        return real_members(name) | ({gid} if name == "Trash" else set())
+
+    bridge.members = members  # type: ignore[method-assign]
+    res = mailer.trash([ref])
+    assert res["results"][0]["outcome"] == "unchanged"
+    assert not any(c[:2] == ("UID", "MOVE") for c in sessions.sent)
+    assert gid in bridge.msgs and mb.uidvalidity
+
+
+def test_trash_from_user_folder(bridge, triage):
+    mailer, _sessions = triage
+    gid = bridge.add("In a folder", folder="Folders/Projects")
+    r = mailer.trash([ref_of(bridge, mailer, "Folders/Projects", gid)])["results"][0]
+    assert r["outcome"] == "moved" and bridge.msgs[gid].folder == "Trash"
+    assert r["undo"]["target"] == "Folders/Projects"
+
+
+def test_trash_from_spam_undo_is_described_not_automated(bridge, triage):
+    mailer, _ = triage
+    gid = bridge.add("Spammy", folder="Spam")
+    r = mailer.trash([ref_of(bridge, mailer, "Spam", gid)])["results"][0]
+    assert r["outcome"] == "moved"
+    assert isinstance(r["undo"], str) and "Spam" in r["undo"]
+
+
+@pytest.mark.parametrize(
+    "target", ["Trash", "Spam", "Sent", "Drafts", "All Mail", "Starred", "Labels/Work", "Nope", "Folders"]
+)
+def test_move_to_folder_targets_refused(bridge, triage, target):
+    mailer, _sessions = triage
+    gid = bridge.add("x")
+    with pytest.raises(MailError):
+        mailer.move_to_folder([ref_of(bridge, mailer, "INBOX", gid)], target)
+    assert bridge.msgs[gid].folder == "INBOX"
+
+
+def test_move_to_user_folder(bridge, triage):
+    mailer, _sessions = triage
+    gid = bridge.add("File me")
+    r = mailer.move_to_folder([ref_of(bridge, mailer, "INBOX", gid)], "Folders/Projects")["results"][0]
+    assert r["outcome"] == "moved" and bridge.msgs[gid].folder == "Folders/Projects"
+
+
+def test_add_and_remove_label_and_undo(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("Label me")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+
+    r = mailer.add_label([ref], "Work")["results"][0]
+    assert r["outcome"] == "labelled" and "Labels/Work" in bridge.msgs[gid].labels
+    assert bridge.msgs[gid].folder == "INBOX"
+    assert mailer.add_label([ref], "Labels/Work")["results"][0]["outcome"] == "unchanged"
+    copies = [c for c in sessions.sent if c[:2] == ("UID", "COPY")]
+    assert len(copies) == 1  # the second call sent no COPY
+
+    undo = r["undo"]
+    assert undo["tool"] == "remove_label"
+    rr = mailer.remove_label([MessageRef(**undo["refs"][0])])["results"][0]
+    assert rr["outcome"] == "label removed"
+    assert "Labels/Work" not in bridge.msgs[gid].labels
+    assert bridge.msgs[gid].folder == "INBOX"  # message itself untouched
+    assert rr["undo"]["tool"] == "add_label" and rr["undo"]["refs"][0]["folder"] == "All Mail"
+
+    # The undo of the undo works: re-add from the All Mail ref.
+    again = mailer.add_label([MessageRef(**rr["undo"]["refs"][0])], rr["undo"]["label"])
+    assert again["results"][0]["outcome"] == "labelled"
+    assert_invariants(
+        bridge,
+        sessions,
+        {"INBOX": {ref.uid}, "Labels/Work": {undo["refs"][0]["uid"]}, "All Mail": {rr["undo"]["refs"][0]["uid"]}},
+    )
+
+
+def test_non_ascii_label(bridge, triage):
+    mailer, _ = triage
+    gid = bridge.add("Unicode label")
+    r = mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Ünïcode")["results"][0]
+    assert r["outcome"] == "labelled" and "Labels/&ANw-n&AO8-code" in bridge.msgs[gid].labels
+
+
+def test_remove_label_needs_label_folder_refs(bridge, triage):
+    mailer, _ = triage
+    gid = bridge.add("x", labels=("Labels/Work",))
+    res = mailer.remove_label([ref_of(bridge, mailer, "INBOX", gid)])
+    assert res["results"][0]["outcome"] == "skipped"
+    assert "Labels/Work" in bridge.msgs[gid].labels
+
+
+def test_add_label_never_creates_labels(bridge, triage):
+    mailer, _ = triage
+    gid = bridge.add("x")
+    with pytest.raises(MailError):
+        mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Brand new")
+    with pytest.raises(MailError):
+        mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "../Trash")
+
+
+def test_without_copyuid_new_uid_is_found_by_gluon_id(bridge, triage):
+    mailer, _ = triage
+    bridge.copyuid = False
+    gid = bridge.add("No COPYUID")
+    r = mailer.archive([ref_of(bridge, mailer, "INBOX", gid)])["results"][0]
+    assert r["undo"]["refs"][0]["uid"] == bridge.uid("Archive", gid)
+
+
+def test_messages_without_gluon_id_are_not_moved(bridge, triage):
+    mailer, _sessions = triage
+    gid = bridge.add("No gluon id")
+    m = bridge.msgs[gid]
+    m.raw = m.raw.replace(f"X-Pm-Gluon-Id: {gid}\r\n".encode(), b"")
+    r = mailer.archive([ref_of(bridge, mailer, "INBOX", gid)])["results"][0]
+    assert r["outcome"] == "skipped"
+    assert m.folder == "INBOX"
+
+
+def test_stale_uidvalidity_and_missing_uid_are_skipped(bridge, triage):
+    mailer, sessions = triage
+    gid = bridge.add("x")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+    stale = MessageRef(folder="INBOX", uidvalidity=ref.uidvalidity + 1, uid=ref.uid)
+    missing = MessageRef(folder="INBOX", uidvalidity=ref.uidvalidity, uid=999)
+    res = mailer.mark_read([stale, missing])
+    assert [r["outcome"] for r in res["results"]] == ["skipped", "skipped"]
+    assert not bridge.msgs[gid].seen
+    assert not any(c[:2] == ("UID", "STORE") for c in sessions.sent)
+
+
+def test_write_cap(bridge, triage):
+    mailer, _ = triage
+    refs = [MessageRef(folder="INBOX", uidvalidity=1, uid=i) for i in range(1, 27)]
+    with pytest.raises(MailError, match="between 1 and 25"):
+        mailer.mark_read(refs)
+    with pytest.raises(MailError):
+        mailer.mark_read([])
+
+
+def test_batch_touches_only_given_uids(bridge, triage):
+    mailer, sessions = triage
+    gids = [bridge.add(f"m{i}") for i in range(6)]
+    chosen = [ref_of(bridge, mailer, "INBOX", g) for g in gids[1:4]]
+    mailer.mark_read(chosen)
+    mailer.archive(chosen)
+    assert [bridge.msgs[g].folder for g in gids] == ["INBOX", "Archive", "Archive", "Archive", "INBOX", "INBOX"]
+    assert [bridge.msgs[g].seen for g in gids] == [False, True, True, True, False, False]
+    assert_invariants(bridge, sessions, {"INBOX": {r.uid for r in chosen}})

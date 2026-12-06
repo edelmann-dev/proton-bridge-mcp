@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from proton_bridge_mcp.audit import AuditLog
+from proton_bridge_mcp.client import Session
+from proton_bridge_mcp.config import Config, Mode
+from proton_bridge_mcp.tls import fingerprint_pem
+from proton_bridge_mcp.tools import Mailer
+
+from .fakebridge import FakeBridge
+
+
+@pytest.fixture
+def bridge() -> Iterator[FakeBridge]:
+    b = FakeBridge().start()
+    yield b
+    b.stop()
+
+
+def make_cfg(bridge: FakeBridge, mode: Mode) -> Config:
+    pem = bridge.cert_pem.decode()
+    return Config(username=FakeBridge.USER, port=bridge.port, mode=mode, cert_fingerprint=fingerprint_pem(pem))
+
+
+def password(_: str) -> str:
+    return FakeBridge.PASSWORD
+
+
+class Sessions:
+    """Session factory that keeps every session, so tests can inspect what the client sent."""
+
+    def __init__(self, cfg: Config, pem: str) -> None:
+        self.cfg, self.pem = cfg, pem
+        self.sessions: list[Session] = []
+
+    def __call__(self) -> Session:
+        s = Session(self.cfg, self.pem, password)
+        self.sessions.append(s)
+        return s
+
+    @property
+    def sent(self) -> list[tuple[str, ...]]:
+        return [c for s in self.sessions if s._sent_log is not None for c in s._sent_log]
+
+
+def make_mailer(bridge: FakeBridge, mode: Mode, tmp_path: Path) -> tuple[Mailer, Sessions]:
+    cfg = make_cfg(bridge, mode)
+    sessions = Sessions(cfg, bridge.cert_pem.decode())
+    mailer = Mailer(
+        cfg, bridge.cert_pem.decode(), password, audit=AuditLog(tmp_path / "audit.jsonl"), session_factory=sessions
+    )
+    return mailer, sessions
+
+
+@pytest.fixture
+def ro(bridge: FakeBridge, tmp_path: Path) -> tuple[Mailer, Sessions]:
+    return make_mailer(bridge, Mode.READ_ONLY, tmp_path)
+
+
+@pytest.fixture
+def triage(bridge: FakeBridge, tmp_path: Path) -> tuple[Mailer, Sessions]:
+    return make_mailer(bridge, Mode.TRIAGE, tmp_path)

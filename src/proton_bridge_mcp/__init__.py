@@ -9,4 +9,6 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree wi
 
 
 def main() -> None:
-    print(f"proton-bridge-mcp {__version__}")
+    from .cli import main as cli_main
+
+    raise SystemExit(cli_main())
