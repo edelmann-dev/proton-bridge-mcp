@@ -35,8 +35,10 @@ source with `git` at the release tag, and git uses your existing GitHub credenti
 Keychain helper), so this repo can be its own tap with no second repo and no token. The formula
 installs the dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a
 private virtualenv on Homebrew's Python, so you get exactly what CI tested. Dependency updates flow
-as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a release and bumps the
-formula's tag → `brew upgrade`. If Homebrew ever stops allowing network access while building
+as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a patch release and bumps
+the formula's tag → `brew upgrade`. Runtime dependency updates are committed as `fix(deps)` and so
+release on merge; dev-only (`chore(deps)`) and GitHub Actions (`ci(deps)`) updates don't change what
+gets installed and wait for the next release. If Homebrew ever stops allowing network access while building
 formulae, use the fallback, which installs the same tag with uv (dependencies are resolved at
 install time instead of from the lock):
 
