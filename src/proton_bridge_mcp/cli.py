@@ -238,14 +238,22 @@ def cmd_serve(_: argparse.Namespace) -> int:
     from .tools import Mailer
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    log = logging.getLogger(__name__)
     try:
         cfg = load_config()
         pem = cert_path().read_text(encoding="ascii")
     except (ConfigError, OSError) as e:
-        _err(f"{APP_NAME}: not set up ({e}). Run `{APP_NAME} setup` in a terminal.")
-        return 1
+        # Start anyway (read-only tools only), so Claude shows the server and each call explains what to do.
+        problem = f"proton-bridge-mcp is not set up yet ({e}). Ask the user to run `{APP_NAME} setup` in a terminal."
+        log.warning("%s", problem)
+
+        def not_set_up() -> Mailer:
+            raise ConfigError(problem)
+
+        build_server(not_set_up, Mode.READ_ONLY).run("stdio")
+        return 0
     mailer = Mailer(cfg, pem, keychain.get_password)
-    logging.getLogger(__name__).info("starting in %s mode", cfg.mode.value)
+    log.info("starting in %s mode", cfg.mode.value)
     build_server(lambda: mailer, cfg.mode).run("stdio")
     return 0
 
