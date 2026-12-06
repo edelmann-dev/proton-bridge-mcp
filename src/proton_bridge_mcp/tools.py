@@ -6,8 +6,9 @@ import imaplib
 import logging
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -17,12 +18,14 @@ from .bridge import LABELS_PREFIX, MOVE_SOURCES, MOVE_TO_FOLDER_TARGETS, NOT_WRI
 from .client import MailError, PasswordProvider, Session, imap_date
 from .config import WRITE_CAP, Config, Mode
 from .content import UNTRUSTED_NOTICE, new_nonce, parse_headers, parse_message, truncate, wrap_untrusted
+from .guard import CommandRefused
 from .imap_text import quote
 
 log = logging.getLogger(__name__)
 
-# Failures that can happen after the server accepted a write (re-reading state, a dropped connection).
-VERIFY_ERRORS = (MailError, OSError, imaplib.IMAP4.error)
+# Errors that stop a write call part-way. MailError is a server refusal; the others mean the connection is
+# lost or out of sync, so no further command may be sent on it.
+ABORT_ERRORS = (MailError, CommandRefused, OSError, imaplib.IMAP4.error)
 
 # One write tool at a time, process-wide: keeps the audit log ordered and avoids two calls racing on
 # the same messages.
@@ -197,6 +200,11 @@ class Mailer:
     #
     # Every write tool: explicit refs only, at most WRITE_CAP per call, UIDVALIDITY checked, the guard
     # authorizes exactly one UID at a time, every change is verified, audited and comes with an undo.
+    #
+    # Failure rules: a server refusal (MailError) is a clean "failed" and the batch goes on. Anything else
+    # after the first write (connection lost, timeout, protocol error) stops all further commands on the
+    # session; the in-flight message is reported "unverified" with recovery guidance, messages already
+    # moved/copied are reported from their COPYUID, and the rest are "not attempted".
 
     def _require_triage(self, refs: list[MessageRef]) -> None:
         if self.cfg.mode is not Mode.TRIAGE:
@@ -207,6 +215,32 @@ class Mailer:
             self.audit.check_writable()
         except OSError as e:
             raise MailError(f"the audit log is not writable ({e}); nothing was changed") from None
+
+    def _batch(
+        self, tool: str, refs: list[MessageRef], body: Callable[[Session, _Batch], None], how_to_undo: str
+    ) -> dict[str, Any]:
+        self._require_triage(refs)
+        b = _Batch()
+        with self._write_lock:
+            try:
+                with self.session() as s:
+                    body(s, b)
+            except ABORT_ERRORS as e:
+                if not b.wrote:
+                    raise  # nothing was changed: report the error as is
+                err = _err(e)
+                log.warning("%s stopped after a write: %s", tool, err)
+                if b.inflight is not None:
+                    b.results.append(b.inflight(err))
+                b.results += [finish(err) for finish in b.awaiting.values()]
+                handled = {(r["ref"]["folder"], r["ref"]["uid"]) for r in b.results}
+                for r in refs:
+                    if (r.folder, r.uid) not in handled:
+                        handled.add((r.folder, r.uid))
+                        b.results.append(
+                            {"ref": r.model_dump(), "outcome": "not attempted", "reason": f"the call stopped: {err}"}
+                        )
+        return self._summary(tool, b.results, how_to_undo)
 
     def _verify(
         self, s: Session, folder: Folder, refs: list[MessageRef]
@@ -288,7 +322,7 @@ class Mailer:
             )
         except OSError as e:
             log.error("audit log write failed: %s", e)
-            audit_error = f"the change happened but could not be written to the audit log: {e}"
+            audit_error = f"could not write the audit log entry: {e}"
         # Message-ID and subject are sender-controlled: they go to the audit log, not into the result.
         return {
             "ref": t.ref.model_dump(),
@@ -300,78 +334,90 @@ class Mailer:
             **({"audit_error": audit_error} if audit_error else {}),
         }
 
+    def _inflight(self, tool: str, t: _Target, before: Any, undo: Any, **extra: Any) -> Callable[[str], dict[str, Any]]:
+        """Reporter for a message whose write was sent but whose outcome is unknown (connection lost)."""
+
+        def report(err: str) -> dict[str, Any]:
+            return self._record(tool, t, "unverified", before, None, undo, error=err, **extra)
+
+        return report
+
     def _locate(self, s: Session, folder: Folder, gluon_id: str) -> tuple[int, list[int]]:
         """EXAMINE ``folder`` and return (UIDVALIDITY, UIDs of this exact message there)."""
         uidvalidity = s.open(folder, writable=False)
         return uidvalidity, s.find_gluon_id(gluon_id)
 
-    def _locate_after(
-        self, s: Session, folder: Folder, gluon_id: str, copyuid: tuple[int, int] | None
-    ) -> tuple[int | None, list[int], str | None]:
-        """Find a message after a write. A failed lookup never hides the write: COPYUID is used if present."""
+    def _locate_after(self, s: Session, folder: Folder, t: _Target) -> tuple[tuple[int, list[int]] | None, str | None]:
+        """Look a message up after a write; a refused lookup (MailError) is reported, not raised."""
         try:
-            uv, hits = self._locate(s, folder, gluon_id)
-            return uv, hits, None
-        except VERIFY_ERRORS as e:
-            if copyuid:
-                return copyuid[0], [copyuid[1]], str(e)
-            return None, [], str(e)
+            return self._locate(s, folder, t.gluon_id), None
+        except MailError as e:
+            return None, _err(e)
 
     # -- flags ------------------------------------------------------------
 
     def _set_flag(self, tool: str, refs: list[MessageRef], flag: str, add: bool, undo_tool: str) -> dict[str, Any]:
-        self._require_triage(refs)
         key = "unread" if flag == "\\Seen" else "flagged"
-        results: list[dict[str, Any]] = []
-        with self._write_lock, self.session() as s:
-            groups, results = self._resolve(s, refs)
+
+        def body(s: Session, b: _Batch) -> None:
+            groups, b.results = self._resolve(s, refs)
             all_mail = next((f for f in s.folders() if f.kind is Kind.ALL_MAIL), None)
             for folder, group in groups:
                 if folder.kind in NOT_WRITABLE:
-                    results += [_skip(r, f"{folder.name} ({folder.kind.value}) is never written to") for r in group]
+                    b.results += [_skip(r, f"{folder.name} ({folder.kind.value}) is never written to") for r in group]
                     continue
                 uidvalidity, found, errors = self._verify(s, folder, group)
-                results += errors
+                b.results += errors
                 for uid, t in found.items():
                     before = _flags_state(t.flags)
                     if (flag.lower() in {f.lower() for f in t.flags}) == add:
-                        results.append({"ref": t.ref.model_dump(), "outcome": "unchanged", "state": before})
+                        b.results.append({"ref": t.ref.model_dump(), "outcome": "unchanged", "state": before})
                         continue
                     # Unstarring from Starred makes the message leave Starred: undo via its All Mail ref.
                     leaves_view = folder.kind is Kind.STARRED and flag == "\\Flagged" and not add
                     undo_ref: dict[str, Any] | None = t.ref.model_dump()
                     if leaves_view:
                         undo_ref = None
-                        if all_mail is not None and t.gluon_id:
-                            try:
-                                auv, ahits = self._locate(s, all_mail, t.gluon_id)
-                                undo_ref = _ref(all_mail.name, auv, ahits[0]) if ahits else None
-                            except MailError:
-                                undo_ref = None
+                        if all_mail is not None:
+                            found_all, _ = self._locate_after(s, all_mail, t)
+                            if found_all and found_all[1]:
+                                undo_ref = _ref(all_mail.name, found_all[0], found_all[1][0])
                         if s.open(folder, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {folder.name} changed during the call")
-                    with s.conn.authorize(folder.wire, uidvalidity, {uid}):
-                        s.uid_store(uid, "+FLAGS.SILENT" if add else "-FLAGS.SILENT", flag)
-                    try:
-                        fetched = s.uid_fetch([uid], "(UID FLAGS)")
-                    except VERIFY_ERRORS:  # the STORE was accepted; only the re-read failed
-                        fetched = []
-                        leaves_view = False
-                    after: dict[str, bool] | None
-                    if fetched:
-                        after = _flags_state(fetched[0].flags)
-                    elif leaves_view:
-                        after = {**before, "flagged": False}  # gone from Starred = no longer starred
-                    else:
-                        after = None
-                    outcome = "changed" if after is not None and after[key] != before[key] else "unverified"
                     undo: Any = (
                         {"tool": undo_tool, "refs": [undo_ref]}
                         if undo_ref
-                        else f"Star the message again ({undo_tool}) using a ref from its folder."
+                        else f"Call {undo_tool} with a ref to this message from its folder."
                     )
-                    results.append(self._record(tool, t, outcome, before, after, undo))
-        return self._summary(tool, results, "Each result's `undo` names the call that reverts it.")
+                    b.wrote = True
+                    b.inflight = self._inflight(tool, t, before, undo)
+                    try:
+                        with s.conn.authorize(folder.wire, uidvalidity, {uid}):
+                            s.uid_store(uid, "+FLAGS.SILENT" if add else "-FLAGS.SILENT", flag)
+                    except MailError as e:
+                        b.inflight = None
+                        b.results.append(self._record(tool, t, "failed", before, None, None, error=_err(e)))
+                        continue
+                    verify_error = None
+                    try:
+                        fetched = s.uid_fetch([uid], "(UID FLAGS)")
+                    except MailError as e:
+                        fetched, verify_error = [], _err(e)
+                    after: dict[str, bool] | None
+                    if fetched:
+                        after = _flags_state(fetched[0].flags)
+                    elif leaves_view and verify_error is None:
+                        after = {**before, "flagged": False}  # gone from Starred = no longer starred
+                    else:
+                        after = None
+                    changed = after is not None and after[key] != before[key]
+                    extra = {"verify_error": verify_error} if verify_error is not None else {}
+                    b.inflight = None
+                    b.results.append(
+                        self._record(tool, t, "changed" if changed else "unverified", before, after, undo, **extra)
+                    )
+
+        return self._batch(tool, refs, body, "Each result's `undo` names the call that reverts it.")
 
     def mark_read(self, refs: list[MessageRef]) -> dict[str, Any]:
         return self._set_flag("mark_read", refs, "\\Seen", True, "mark_unread")
@@ -394,14 +440,36 @@ class Mailer:
         resolve: Callable[[Session], Folder],
         allowed_sources: frozenset[Kind],
     ) -> dict[str, Any]:
-        self._require_triage(refs)
-        results: list[dict[str, Any]] = []
-        with self._write_lock, self.session() as s:
+        def finish(
+            t: _Target,
+            source: Folder,
+            target: Folder,
+            copyuid: tuple[int, int] | None,
+            located: tuple[int, list[int]] | None,
+            verify_error: str | None,
+        ) -> dict[str, Any]:
+            target_uv, new_uid = _new_location(copyuid, located)
+            after = {"folder": target.name, "uidvalidity": target_uv, "uid": new_uid}
+            if new_uid is None or target_uv is None:
+                undo: Any = f"Find the message in {target.name} and move it back to {source.name}."
+            elif source.kind in MOVE_TO_FOLDER_TARGETS:
+                undo = {
+                    "tool": "move_to_folder",
+                    "refs": [_ref(target.name, target_uv, new_uid)],
+                    "target": source.name,
+                }
+            else:
+                undo = f"Move the message from {target.name} back to {source.name} in Proton Mail."
+            ok = new_uid is not None and located is not None and verify_error is None
+            extra = {"verify_error": verify_error} if verify_error is not None else {}
+            return self._record(tool, t, "moved" if ok else "unverified", {"folder": source.name}, after, undo, **extra)
+
+        def body(s: Session, b: _Batch) -> None:
             target = resolve(s)
-            groups, results = self._resolve(s, refs)
+            groups, b.results = self._resolve(s, refs)
             for source, group in groups:
                 if source.wire == target.wire:
-                    results += [_unchanged(r, f"already in {target.name}") for r in group]
+                    b.results += [_unchanged(r, f"already in {target.name}") for r in group]
                     continue
                 if source.kind not in allowed_sources:
                     reason = (
@@ -409,10 +477,10 @@ class Mailer:
                         "label view, Starred, All Mail, Sent or Drafts would change more than intended. Use a ref "
                         "from the message's real folder (INBOX, Archive, Spam, Trash or Folders/...)."
                     )
-                    results += [_skip(r, reason) for r in group]
+                    b.results += [_skip(r, reason) for r in group]
                     continue
                 uidvalidity, found, errors = self._verify(s, source, group)
-                results += errors
+                b.results += errors
                 # Never move into a mailbox that already holds the message: gluon would first remove it
                 # from the target, which for Trash can mean permanent deletion.
                 todo: dict[int, _Target] = {}
@@ -420,47 +488,44 @@ class Mailer:
                     try:
                         _, hits = self._locate(s, target, t.gluon_id)
                     except MailError as e:
-                        results.append(_skip(t.ref, str(e)))
+                        b.results.append(_skip(t.ref, str(e)))
                         continue
                     if hits:
-                        results.append(_unchanged(t.ref, f"already in {target.name}"))
+                        b.results.append(_unchanged(t.ref, f"already in {target.name}"))
                     else:
                         todo[uid] = t
                 if not todo:
                     continue
                 if s.open(source, writable=True) != uidvalidity:
-                    raise MailError(f"UIDVALIDITY of {source.name} changed during the call; nothing was moved")
+                    raise MailError(f"UIDVALIDITY of {source.name} changed during the call; nothing more was moved")
                 moved: list[tuple[_Target, tuple[int, int] | None]] = []
                 for uid, t in todo.items():
+                    b.wrote = True
+                    b.inflight = self._inflight(
+                        tool,
+                        t,
+                        {"folder": source.name},
+                        f"The move may or may not have happened: look for the message in {target.name} and move it "
+                        f"back to {source.name} if needed.",
+                    )
                     try:
                         with s.conn.authorize(source.wire, uidvalidity, {uid}):
-                            moved.append((t, s.uid_move(uid, target)))
-                    except VERIFY_ERRORS as e:
-                        results.append(
-                            self._record(tool, t, "failed", {"folder": source.name}, None, None, error=str(e))
+                            copyuid = s.uid_move(uid, target)
+                    except MailError as e:
+                        b.inflight = None
+                        b.results.append(
+                            self._record(tool, t, "failed", {"folder": source.name}, None, None, error=_err(e))
                         )
+                        continue
+                    b.inflight = None
+                    b.awaiting[(t.ref.folder, uid)] = partial(finish, t, source, target, copyuid, None)
+                    moved.append((t, copyuid))
                 for t, copyuid in moved:
-                    target_uv, hits, verify_error = self._locate_after(s, target, t.gluon_id, copyuid)
-                    new_uid = (
-                        copyuid[1]
-                        if copyuid and copyuid[0] == target_uv and copyuid[1] in hits
-                        else (hits[0] if hits else None)
-                    )
-                    after = {"folder": target.name, "uidvalidity": target_uv, "uid": new_uid}
-                    if new_uid is None or target_uv is None:
-                        undo: Any = f"Find the message in {target.name} and move it back to {source.name}."
-                    elif source.kind in MOVE_TO_FOLDER_TARGETS:
-                        undo = {
-                            "tool": "move_to_folder",
-                            "refs": [_ref(target.name, target_uv, new_uid)],
-                            "target": source.name,
-                        }
-                    else:
-                        undo = f"Move the message from {target.name} back to {source.name} in Proton Mail."
-                    outcome = "moved" if new_uid is not None and not verify_error else "unverified"
-                    extra = {"verify_error": verify_error} if verify_error else {}
-                    results.append(self._record(tool, t, outcome, {"folder": source.name}, after, undo, **extra))
-        return self._summary(tool, results, "Each result's `undo` says how to move the message back.")
+                    located, verify_error = self._locate_after(s, target, t)
+                    b.awaiting.pop((t.ref.folder, t.ref.uid))
+                    b.results.append(finish(t, source, target, copyuid, located, verify_error))
+
+        return self._batch(tool, refs, body, "Each result's `undo` says how to move the message back.")
 
     def archive(self, refs: list[MessageRef]) -> dict[str, Any]:
         return self._move("archive", refs, lambda s: s.folder_of_kind(Kind.ARCHIVE), MOVE_SOURCES - {Kind.ARCHIVE})
@@ -483,45 +548,76 @@ class Mailer:
     # -- labels -----------------------------------------------------------
 
     def add_label(self, refs: list[MessageRef], label: str) -> dict[str, Any]:
-        self._require_triage(refs)
         name = label if label.startswith(LABELS_PREFIX) else f"{LABELS_PREFIX}{label}"
-        results: list[dict[str, Any]] = []
-        with self._write_lock, self.session() as s:
+
+        def finish(
+            t: _Target,
+            lf: Folder,
+            copyuid: tuple[int, int] | None,
+            located: tuple[int, list[int]] | None,
+            verify_error: str | None,
+        ) -> dict[str, Any]:
+            luv, new_uid = _new_location(copyuid, located)
+            label_ref = _ref(lf.name, luv, new_uid) if new_uid is not None and luv is not None else None
+            after = {"has_label": label_ref is not None, "label_ref": label_ref}
+            undo: Any = (
+                {"tool": "remove_label", "refs": [label_ref]}
+                if label_ref
+                else f"Remove label {lf.label_name!r} from the message in Proton Mail if it was added."
+            )
+            ok = label_ref is not None and located is not None and verify_error is None
+            extra: dict[str, Any] = {"label": lf.label_name}
+            if verify_error is not None:
+                extra["verify_error"] = verify_error
+            return self._record(
+                "add_label", t, "labelled" if ok else "unverified", {"has_label": False}, after, undo, **extra
+            )
+
+        def body(s: Session, b: _Batch) -> None:
             lf = s.folder(name)
             if lf.kind is not Kind.LABEL:
                 raise MailError(f"{name!r} is not an existing label")
-            groups, results = self._resolve(s, refs)
+            groups, b.results = self._resolve(s, refs)
             for source, group in groups:
                 if source.wire == lf.wire:
-                    results += [_unchanged(r, "already has this label") for r in group]
+                    b.results += [_unchanged(r, "already has this label") for r in group]
                     continue
                 if source.kind in NOT_WRITABLE:
-                    results += [_skip(r, f"{source.name} ({source.kind.value}) is never written to") for r in group]
+                    b.results += [_skip(r, f"{source.name} ({source.kind.value}) is never written to") for r in group]
                     continue
                 uidvalidity, found, errors = self._verify(s, source, group)
-                results += errors
+                b.results += errors
                 todo: dict[int, _Target] = {}
                 for uid, t in found.items():
                     try:
                         _, hits = self._locate(s, lf, t.gluon_id)
                     except MailError as e:
-                        results.append(_skip(t.ref, str(e)))
+                        b.results.append(_skip(t.ref, str(e)))
                         continue
                     if hits:
-                        results.append(_unchanged(t.ref, "already has this label"))
+                        b.results.append(_unchanged(t.ref, "already has this label"))
                     else:
                         todo[uid] = t
                 if not todo:
                     continue
                 if s.open(source, writable=True) != uidvalidity:
-                    raise MailError(f"UIDVALIDITY of {source.name} changed during the call; nothing was labelled")
+                    raise MailError(f"UIDVALIDITY of {source.name} changed during the call; nothing more was labelled")
                 done: list[tuple[_Target, tuple[int, int] | None]] = []
                 for uid, t in todo.items():
+                    b.wrote = True
+                    b.inflight = self._inflight(
+                        "add_label",
+                        t,
+                        {"has_label": False},
+                        f"The label may or may not have been added: check {lf.name} and remove it there if needed.",
+                        label=lf.label_name,
+                    )
                     try:
                         with s.conn.authorize(source.wire, uidvalidity, {uid}):
-                            done.append((t, s.uid_copy(uid, lf)))
-                    except VERIFY_ERRORS as e:
-                        results.append(
+                            copyuid = s.uid_copy(uid, lf)
+                    except MailError as e:
+                        b.inflight = None
+                        b.results.append(
                             self._record(
                                 "add_label",
                                 t,
@@ -530,73 +626,82 @@ class Mailer:
                                 None,
                                 None,
                                 label=lf.label_name,
-                                error=str(e),
+                                error=_err(e),
                             )
                         )
+                        continue
+                    b.inflight = None
+                    b.awaiting[(t.ref.folder, uid)] = partial(finish, t, lf, copyuid, None)
+                    done.append((t, copyuid))
                 for t, copyuid in done:
-                    luv, hits, verify_error = self._locate_after(s, lf, t.gluon_id, copyuid)
-                    new_uid = (
-                        copyuid[1]
-                        if copyuid and copyuid[0] == luv and copyuid[1] in hits
-                        else (hits[0] if hits else None)
-                    )
-                    label_ref = _ref(lf.name, luv, new_uid) if new_uid is not None and luv is not None else None
-                    after = {"has_label": label_ref is not None, "label_ref": label_ref}
-                    undo: Any = (
-                        {"tool": "remove_label", "refs": [label_ref]}
-                        if label_ref
-                        else f"Remove label {lf.label_name!r} from the message in Proton Mail."
-                    )
-                    outcome = "labelled" if label_ref and not verify_error else "unverified"
-                    extra = {"verify_error": verify_error} if verify_error else {}
-                    results.append(
-                        self._record(
-                            "add_label", t, outcome, {"has_label": False}, after, undo, label=lf.label_name, **extra
-                        )
-                    )
-        return self._summary("add_label", results, "Each result's `undo` names the remove_label call that reverts it.")
+                    located, verify_error = self._locate_after(s, lf, t)
+                    b.awaiting.pop((t.ref.folder, t.ref.uid))
+                    b.results.append(finish(t, lf, copyuid, located, verify_error))
+
+        return self._batch("add_label", refs, body, "Each result's `undo` names the remove_label call that reverts it.")
 
     def remove_label(self, refs: list[MessageRef]) -> dict[str, Any]:
-        self._require_triage(refs)
-        results: list[dict[str, Any]] = []
-        with self._write_lock, self.session() as s:
+        def body(s: Session, b: _Batch) -> None:
             all_mail = next((f for f in s.folders() if f.kind is Kind.ALL_MAIL), None)
-            groups, results = self._resolve(s, refs)
+            groups, b.results = self._resolve(s, refs)
             for lf, group in groups:
                 if lf.kind is not Kind.LABEL:
                     reason = "remove_label takes refs from the label's own Labels/<name> folder"
-                    results += [_skip(r, reason) for r in group]
+                    b.results += [_skip(r, reason) for r in group]
                     continue
                 uidvalidity, found, errors = self._verify(s, lf, group)
-                results += errors
+                b.results += errors
                 for uid, t in found.items():
                     # Find the message elsewhere first, so the undo can name an exact ref.
                     undo: Any = f"add_label {lf.label_name!r} with a ref to this message from its folder"
-                    if all_mail is not None and t.gluon_id:
-                        try:
-                            auv, ahits = self._locate(s, all_mail, t.gluon_id)
-                            if ahits:
-                                undo = {
-                                    "tool": "add_label",
-                                    "refs": [_ref(all_mail.name, auv, ahits[0])],
-                                    "label": lf.label_name,
-                                }
-                        except MailError:
-                            pass
+                    if all_mail is not None:
+                        found_all, _ = self._locate_after(s, all_mail, t)
+                        if found_all and found_all[1]:
+                            undo = {
+                                "tool": "add_label",
+                                "refs": [_ref(all_mail.name, found_all[0], found_all[1][0])],
+                                "label": lf.label_name,
+                            }
                         if s.open(lf, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {lf.name} changed during the call")
+                    b.wrote = True
+                    b.inflight = self._inflight(
+                        "remove_label",
+                        t,
+                        {"has_label": True},
+                        undo,
+                        label=lf.label_name,
+                    )
+                    # In a Labels/ mailbox Bridge maps EXPUNGE to "remove this label" (never a deletion).
+                    # Both commands are scoped to this one UID; \Deleted is reverted if EXPUNGE is refused.
                     try:
-                        # In a Labels/ mailbox Bridge maps EXPUNGE to "remove this label" (never a deletion).
-                        # Both commands are scoped to this one UID; \Deleted is reverted if EXPUNGE fails.
                         with s.conn.authorize(lf.wire, uidvalidity, {uid}):
                             s.uid_store(uid, "+FLAGS.SILENT", "\\Deleted")
                             try:
                                 s.uid_expunge(uid)
-                            except MailError:
-                                s.uid_store(uid, "-FLAGS.SILENT", "\\Deleted")
+                            except MailError as e:
+                                expunge_error = _err(e)
+                                try:
+                                    s.uid_store(uid, "-FLAGS.SILENT", "\\Deleted")
+                                except MailError as e2:
+                                    b.inflight = None
+                                    b.results.append(
+                                        self._record(
+                                            "remove_label",
+                                            t,
+                                            "unverified",
+                                            {"has_label": True},
+                                            None,
+                                            undo,
+                                            label=lf.label_name,
+                                            error=f"{expunge_error}; and \\Deleted could not be cleared: {_err(e2)}",
+                                        )
+                                    )
+                                    continue
                                 raise
-                    except VERIFY_ERRORS as e:
-                        results.append(
+                    except MailError as e:
+                        b.inflight = None
+                        b.results.append(
                             self._record(
                                 "remove_label",
                                 t,
@@ -605,27 +710,62 @@ class Mailer:
                                 None,
                                 None,
                                 label=lf.label_name,
-                                error=str(e),
+                                error=_err(e),
                             )
                         )
                         continue
+                    verify_error = None
                     try:
                         still: bool | None = bool(s.uid_fetch([uid], "(UID)"))
-                    except VERIFY_ERRORS:  # the EXPUNGE was accepted; only the re-read failed
-                        still = None
-                    outcome = "label removed" if still is False else "unverified"
-                    results.append(
+                    except MailError as e:
+                        still, verify_error = None, _err(e)
+                    extra: dict[str, Any] = {"label": lf.label_name}
+                    if verify_error is not None:
+                        extra["verify_error"] = verify_error
+                    b.inflight = None
+                    b.results.append(
                         self._record(
                             "remove_label",
                             t,
-                            outcome,
+                            "label removed" if still is False else "unverified",
                             {"has_label": True},
                             {"has_label": still},
                             undo,
-                            label=lf.label_name,
+                            **extra,
                         )
                     )
-        return self._summary("remove_label", results, "Each result's `undo` names the add_label call that reverts it.")
+
+        return self._batch("remove_label", refs, body, "Each result's `undo` names the add_label call that reverts it.")
+
+
+@dataclass
+class _Batch:
+    """Results of one write call, and what to report if the call has to stop part-way."""
+
+    results: list[dict[str, Any]] = field(default_factory=list)
+    wrote: bool = False  # a write command was sent (from here on, errors must not lose results)
+    inflight: Callable[[str], dict[str, Any]] | None = None  # reports the message whose write is in progress
+    awaiting: dict[tuple[str, int], Callable[[str], dict[str, Any]]] = field(
+        default_factory=dict
+    )  # written, unverified
+
+
+def _new_location(
+    copyuid: tuple[int, int] | None, located: tuple[int, list[int]] | None
+) -> tuple[int | None, int | None]:
+    """(UIDVALIDITY, UID) of a message after a move/copy: the verified lookup, else the COPYUID response."""
+    if located is not None:
+        uv, hits = located
+        if copyuid and copyuid[0] == uv and copyuid[1] in hits:
+            return uv, copyuid[1]
+        return uv, (hits[0] if hits else None)
+    if copyuid:
+        return copyuid
+    return None, None
+
+
+def _err(e: BaseException) -> str:
+    return str(e) or type(e).__name__
 
 
 def _skip(ref: MessageRef, reason: str) -> dict[str, Any]:

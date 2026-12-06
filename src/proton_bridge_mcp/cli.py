@@ -77,17 +77,23 @@ def _pin(host: str, port: int, old_fingerprint: str | None) -> tuple[str, str] |
 
 
 def _commit(cfg: Config, pem: str) -> None:
-    """Install the pinned certificate and the config together; restore the old pair if either fails."""
+    """Install the pinned certificate and the config together; keep the old pair if saving fails.
+
+    save_config replaces the file atomically, so on failure the old config is still intact; only the
+    certificate (written first) needs rolling back.
+    """
     old_pem = cert_path().read_text(encoding="ascii") if cert_path().exists() else None
-    old_cfg = config_path().read_text(encoding="utf-8") if config_path().exists() else None
+    _write_pem(pem)
     try:
-        _write_pem(pem)
         save_config(cfg)
     except BaseException:
-        if old_pem is not None:
-            _write_pem(old_pem)
-        if old_cfg is not None:
-            config_path().write_text(old_cfg, encoding="utf-8")
+        try:
+            if old_pem is not None:
+                _write_pem(old_pem)
+            else:
+                cert_path().unlink(missing_ok=True)
+        except OSError as e:
+            _err(f"warning: could not restore the previous certificate: {e}")
         raise
     print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()} (mode: {cfg.mode.value})")
 

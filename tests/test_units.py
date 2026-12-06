@@ -275,3 +275,9 @@ def test_setup_commit_restores_old_pair_on_failure(tmp_path, monkeypatch):
         cli._commit(Config(username="u", cert_fingerprint="NEW"), "NEW PEM")
     assert cert_path().read_text() == "OLD PEM"
     assert load_config(config_path()).cert_fingerprint == "OLD"
+    # First-time setup failing: no stray certificate is left behind.
+    cert_path().unlink()
+    config_path().unlink()
+    with pytest.raises(OSError):
+        cli._commit(Config(username="u", cert_fingerprint="NEW"), "NEW PEM")
+    assert not cert_path().exists()

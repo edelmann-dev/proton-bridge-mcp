@@ -387,3 +387,59 @@ def test_verification_failure_keeps_moves_and_undo(bridge, triage, monkeypatch):
     assert all(r["undo"]["tool"] == "move_to_folder" for r in res["results"])
     assert all(bridge.msgs[g].folder == "Archive" for g in gids)
     assert len(audit_lines(mailer)) == 2
+
+
+def test_connection_lost_mid_batch_reports_everything_and_stops(bridge, triage, monkeypatch):
+    """A transport error after a write: no more commands; moved / in-flight / not attempted are all reported."""
+    from proton_bridge_mcp.client import Session
+
+    mailer, sessions = triage
+    gids = [bridge.add(f"m{i}") for i in range(3)]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    real_move = Session.uid_move
+    calls = {"n": 0}
+
+    def dropping(self, uid, target):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ConnectionResetError()  # empty message on purpose
+        return real_move(self, uid, target)
+
+    monkeypatch.setattr(Session, "uid_move", dropping)
+    res = mailer.archive(refs)
+    by_uid = {r["ref"]["uid"]: r for r in res["results"]}
+    first, second, third = (by_uid[r.uid] for r in refs)
+    assert first["outcome"] == "unverified" and first["undo"]["tool"] == "move_to_folder"  # from COPYUID
+    assert second["outcome"] == "unverified" and "may or may not" in second["undo"]
+    assert third["outcome"] == "not attempted" and "ConnectionResetError" in third["reason"]
+    assert bridge.msgs[gids[0]].folder == "Archive" and bridge.msgs[gids[2]].folder == "INBOX"
+    sent = sessions.sent
+    first_move = next(i for i, c in enumerate(sent) if c[:2] == ("UID", "MOVE"))
+    # the drop happened on the 2nd MOVE (before it hit the wire): after the 1st, only LOGOUT may follow
+    assert [c[0] for c in sent[first_move + 1 :]] in ([], ["LOGOUT"])
+    assert [e["outcome"] for e in audit_lines(mailer)] == ["unverified", "unverified"]
+
+
+def test_refused_write_is_failed_and_batch_continues(bridge, triage, monkeypatch):
+    from proton_bridge_mcp.client import Session
+
+    mailer, _ = triage
+    gids = [bridge.add(f"m{i}") for i in range(2)]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    real_store = Session.uid_store
+
+    def refuse_first(self, uid, op, flag):
+        if uid == refs[0].uid:
+            raise MailError("STORE failed: NO")
+        return real_store(self, uid, op, flag)
+
+    monkeypatch.setattr(Session, "uid_store", refuse_first)
+    res = mailer.mark_read(refs)
+    assert [r["outcome"] for r in res["results"]] == ["failed", "changed"]
+
+
+def test_error_before_any_write_is_raised(bridge, triage):
+    mailer, _ = triage
+    gid = bridge.add("x")
+    with pytest.raises(MailError, match="does not exist"):
+        mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Nope")
