@@ -140,6 +140,6 @@ async def test_stdio_serves_read_tools_before_setup(tmp_path):
         },
     )
     async with Client(params) as c:
-        assert {t.name for t in (await c.list_tools()).tools} == {"list_folders", "search_messages", "read_message"}
+        assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
         res = await c.call_tool("list_folders", {})
         assert res.is_error and "proton-bridge-mcp setup" in res.content[0].text

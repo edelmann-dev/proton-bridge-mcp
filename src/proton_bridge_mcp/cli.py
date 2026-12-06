@@ -244,7 +244,7 @@ def cmd_serve(_: argparse.Namespace) -> int:
         pem = cert_path().read_text(encoding="ascii")
     except (ConfigError, OSError) as e:
         # Start anyway (read-only tools only), so Claude shows the server and each call explains what to do.
-        problem = f"proton-bridge-mcp is not set up yet ({e}). Ask the user to run `{APP_NAME} setup` in a terminal."
+        problem = f"{APP_NAME} is not set up yet ({e}). Ask the user to run `{APP_NAME} setup` in a terminal."
         log.warning("%s", problem)
 
         def not_set_up() -> Mailer:
