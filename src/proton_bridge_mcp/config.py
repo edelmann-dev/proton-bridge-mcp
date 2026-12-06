@@ -107,12 +107,12 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError(f"no config at {path}; run `{APP_NAME} setup` in a terminal first")
     with path.open("rb") as f:
         raw = tomllib.load(f)
+    if any("password" in k.lower() for k in raw):
+        raise ConfigError("passwords do not belong in the config file; the password lives in the Keychain")
     known = {"username", "host", "port", "mode", "max_results", "max_body_chars", "cert_fingerprint"}
     unknown = set(raw) - known
     if unknown:
         raise ConfigError(f"unknown config keys: {', '.join(sorted(unknown))}")
-    if "password" in {k.lower() for k in raw}:  # pragma: no cover - caught by `unknown` above
-        raise ConfigError("passwords do not belong in the config file")
     try:
         mode = Mode(raw.get("mode", Mode.READ_ONLY))
     except ValueError:

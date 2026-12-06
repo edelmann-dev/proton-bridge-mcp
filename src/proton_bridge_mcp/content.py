@@ -24,6 +24,12 @@ UNTRUSTED_NOTICE = (
 )
 
 
+# Caps on sender-controlled metadata, so one crafted message can't flood the context.
+MAX_HEADER_CHARS = 1000
+MAX_ADDRESSES = 50
+MAX_ATTACHMENTS = 100
+
+
 def new_nonce() -> str:
     return secrets.token_hex(8)
 
@@ -53,7 +59,7 @@ def _clean_header(value: Any) -> str:
     if value is None:
         return ""
     text = _decode_header_value(value)
-    return _strip_invisible(text).replace("\r", " ").replace("\n", " ").strip()
+    return _strip_invisible(text).replace("\r", " ").replace("\n", " ").strip()[:MAX_HEADER_CHARS]
 
 
 def _decode_header_value(value: Any) -> str:
@@ -82,8 +88,8 @@ def _addresses(value: Any) -> list[str]:
     # Decode raw 8-bit headers first; keep encoded-words for getaddresses (a decoded "Doe, John" would split).
     raw = _decode_header_value(value) if isinstance(value, Header) else str(value)
     out = []
-    for name, addr in getaddresses([raw]):
-        name = _clean_header(name)
+    for name, addr in getaddresses([raw])[:MAX_ADDRESSES]:
+        name, addr = _clean_header(name), _clean_header(addr)
         out.append(f"{name} <{addr}>" if name else addr)
     return out
 
@@ -147,7 +153,9 @@ class _HTMLToText(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.SKIP:
             self._skip += 1
-        elif tag in self.BLOCK:
+        if self._skip:  # nothing inside script/style/head/noscript/template is visible
+            return
+        if tag in self.BLOCK:
             self.parts.append("\n")
             if tag == "li":
                 self.parts.append("- ")
@@ -162,14 +170,18 @@ class _HTMLToText(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in self.SKIP:
             self._skip = max(0, self._skip - 1)
-        elif tag in self.BLOCK:
+            return
+        if self._skip:
+            return
+        if tag in self.BLOCK:
             self.parts.append("\n")
         elif tag == "a":
             text = "".join(self._link_text).strip()
-            href = (self._href or "").strip()
-            if href.lower().startswith(("javascript:", "data:", "vbscript:", "file:")):
+            # Only plain web links are shown (after removing obfuscating control/invisible characters).
+            href = _strip_invisible(self._href or "").strip()
+            if not href.lower().startswith(("http://", "https://")) or any(c.isspace() for c in href):
                 href = ""
-            if href and not href.startswith(("mailto:", "#")) and href != text:
+            if href and href != text:
                 self.parts.append(f" ({href})")
             self._href = None
 
@@ -230,6 +242,8 @@ def parse_message(raw: bytes) -> dict[str, Any]:
         disposition = _clean_header(part.get("Content-Disposition")).split(";")[0].strip().lower()
         filename = _filename(part)
         if disposition == "attachment" or filename or not ctype.startswith("text/"):
+            if len(attachments) >= MAX_ATTACHMENTS:
+                continue
             payload = part.get_payload(decode=True)
             attachments.append(
                 {

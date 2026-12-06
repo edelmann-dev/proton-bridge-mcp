@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .audit import AuditLog
-from .bridge import LABELS_PREFIX, MOVE_SOURCES, MOVE_TO_FOLDER_TARGETS, Folder, Kind
+from .bridge import LABELS_PREFIX, MOVE_SOURCES, MOVE_TO_FOLDER_TARGETS, NOT_WRITABLE, Folder, Kind
 from .client import MailError, PasswordProvider, Session, imap_date
 from .config import WRITE_CAP, Config, Mode
 from .content import UNTRUSTED_NOTICE, new_nonce, parse_headers, parse_message, truncate, wrap_untrusted
@@ -109,7 +109,7 @@ class Mailer:
         for key, value in (("FROM", from_), ("TO", to), ("SUBJECT", subject), ("TEXT", text)):
             if not value:
                 continue
-            if any(ord(c) < 0x20 for c in value):
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
                 raise MailError(f"{key.lower()} contains control characters")
             if value.isascii():
                 criteria += [key, quote(value)]
@@ -215,7 +215,10 @@ class Mailer:
             else:
                 valid.append(r)
         found: dict[int, _Target] = {}
-        for m in s.fetch_headers(sorted({r.uid for r in valid})):
+        wanted = {r.uid for r in valid}
+        for m in s.fetch_headers(sorted(wanted)):
+            if m.uid not in wanted:  # never act on a UID the caller didn't pass
+                continue
             h = parse_headers(m.literal or b"")
             ref = MessageRef(folder=folder.name, uidvalidity=uidvalidity, uid=m.uid)
             found[m.uid] = _Target(
@@ -233,6 +236,19 @@ class Mailer:
                 seen.add((r.folder, r.uid))
                 groups.setdefault(r.folder, []).append(r)
         return groups
+
+    def _resolve(
+        self, s: Session, refs: list[MessageRef]
+    ) -> tuple[list[tuple[Folder, list[MessageRef]]], list[dict[str, Any]]]:
+        """Resolve every ref's folder before anything changes; unknown folders are skipped, not fatal."""
+        groups: list[tuple[Folder, list[MessageRef]]] = []
+        skipped: list[dict[str, Any]] = []
+        for name, group in self._group(refs).items():
+            try:
+                groups.append((s.folder(name), group))
+            except MailError as e:
+                skipped += [_skip(r, str(e)) for r in group]
+        return groups, skipped
 
     @staticmethod
     def _summary(tool: str, results: list[dict[str, Any]], how_to_undo: str) -> dict[str, Any]:
@@ -260,9 +276,9 @@ class Mailer:
                 **extra,
             }
         )
+        # Message-ID and subject are sender-controlled: they go to the audit log, not into the result.
         return {
             "ref": t.ref.model_dump(),
-            "message_id": t.message_id,
             "outcome": outcome,
             "before": before,
             "after": after,
@@ -282,8 +298,12 @@ class Mailer:
         key = "unread" if flag == "\\Seen" else "flagged"
         results: list[dict[str, Any]] = []
         with self._write_lock, self.session() as s:
-            for folder_name, group in self._group(refs).items():
-                folder = s.folder(folder_name)
+            groups, results = self._resolve(s, refs)
+            all_mail = next((f for f in s.folders() if f.kind is Kind.ALL_MAIL), None)
+            for folder, group in groups:
+                if folder.kind in NOT_WRITABLE:
+                    results += [_skip(r, f"{folder.name} ({folder.kind.value}) is never written to") for r in group]
+                    continue
                 uidvalidity, found, errors = self._verify(s, folder, group)
                 results += errors
                 for uid, t in found.items():
@@ -291,12 +311,35 @@ class Mailer:
                     if (flag.lower() in {f.lower() for f in t.flags}) == add:
                         results.append({"ref": t.ref.model_dump(), "outcome": "unchanged", "state": before})
                         continue
+                    # Unstarring from Starred makes the message leave Starred: undo via its All Mail ref.
+                    leaves_view = folder.kind is Kind.STARRED and flag == "\\Flagged" and not add
+                    undo_ref: dict[str, Any] | None = t.ref.model_dump()
+                    if leaves_view:
+                        undo_ref = None
+                        if all_mail is not None and t.gluon_id:
+                            try:
+                                auv, ahits = self._locate(s, all_mail, t.gluon_id)
+                                undo_ref = _ref(all_mail.name, auv, ahits[0]) if ahits else None
+                            except MailError:
+                                undo_ref = None
+                        if s.open(folder, writable=True) != uidvalidity:
+                            raise MailError(f"UIDVALIDITY of {folder.name} changed during the call")
                     with s.conn.authorize(folder.wire, uidvalidity, {uid}):
                         s.uid_store(uid, "+FLAGS.SILENT" if add else "-FLAGS.SILENT", flag)
                     fetched = s.uid_fetch([uid], "(UID FLAGS)")
-                    after = _flags_state(fetched[0].flags) if fetched else None
+                    after: dict[str, bool] | None
+                    if fetched:
+                        after = _flags_state(fetched[0].flags)
+                    elif leaves_view:
+                        after = {**before, "flagged": False}  # gone from Starred = no longer starred
+                    else:
+                        after = None
                     outcome = "changed" if after is not None and after[key] != before[key] else "unverified"
-                    undo = {"tool": undo_tool, "refs": [t.ref.model_dump()]}
+                    undo: Any = (
+                        {"tool": undo_tool, "refs": [undo_ref]}
+                        if undo_ref
+                        else f"Star the message again ({undo_tool}) using a ref from its folder."
+                    )
                     results.append(self._record(tool, t, outcome, before, after, undo))
         return self._summary(tool, results, f"Call {undo_tool} with the same refs.")
 
@@ -325,8 +368,8 @@ class Mailer:
         results: list[dict[str, Any]] = []
         with self._write_lock, self.session() as s:
             target = resolve(s)
-            for folder_name, group in self._group(refs).items():
-                source = s.folder(folder_name)
+            groups, results = self._resolve(s, refs)
+            for source, group in groups:
                 if source.wire == target.wire:
                     results += [_unchanged(r, f"already in {target.name}") for r in group]
                     continue
@@ -416,13 +459,13 @@ class Mailer:
             lf = s.folder(name)
             if lf.kind is not Kind.LABEL:
                 raise MailError(f"{name!r} is not an existing label")
-            for folder_name, group in self._group(refs).items():
-                source = s.folder(folder_name)
+            groups, results = self._resolve(s, refs)
+            for source, group in groups:
                 if source.wire == lf.wire:
                     results += [_unchanged(r, "already has this label") for r in group]
                     continue
-                if source.kind is Kind.DRAFTS:
-                    results += [_skip(r, "drafts are not touched") for r in group]
+                if source.kind in NOT_WRITABLE:
+                    results += [_skip(r, f"{source.name} ({source.kind.value}) is never written to") for r in group]
                     continue
                 uidvalidity, found, errors = self._verify(s, source, group)
                 results += errors
@@ -486,8 +529,8 @@ class Mailer:
         results: list[dict[str, Any]] = []
         with self._write_lock, self.session() as s:
             all_mail = next((f for f in s.folders() if f.kind is Kind.ALL_MAIL), None)
-            for folder_name, group in self._group(refs).items():
-                lf = s.folder(folder_name)
+            groups, results = self._resolve(s, refs)
+            for lf, group in groups:
                 if lf.kind is not Kind.LABEL:
                     reason = "remove_label takes refs from the label's own Labels/<name> folder"
                     results += [_skip(r, reason) for r in group]
@@ -496,7 +539,7 @@ class Mailer:
                 results += errors
                 for uid, t in found.items():
                     # Find the message elsewhere first, so the undo can name an exact ref.
-                    undo: Any = f"add_label {lf.label_name!r} to this message (Message-ID {t.message_id})"
+                    undo: Any = f"add_label {lf.label_name!r} with a ref to this message from its folder"
                     if all_mail is not None and t.gluon_id:
                         try:
                             auv, ahits = self._locate(s, all_mail, t.gluon_id)
@@ -534,7 +577,7 @@ class Mailer:
                             )
                         )
                         continue
-                    still = bool(t.gluon_id) and bool(s.find_gluon_id(t.gluon_id))
+                    still = bool(s.uid_fetch([uid], "(UID)"))
                     outcome = "label removed" if not still else "unverified"
                     results.append(
                         self._record(

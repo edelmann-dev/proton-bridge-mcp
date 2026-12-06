@@ -232,3 +232,10 @@ def test_login_requires_tls() -> None:
     g.sock = socket.socket()
     with pytest.raises(CommandRefused, match="STARTTLS"):
         g._check("LOGIN", ("u", "p"))
+
+
+def test_select_other_kinds_refused() -> None:
+    g = guard(Mode.TRIAGE)
+    g.kinds["Scheduled"] = Kind.OTHER
+    with pytest.raises(CommandRefused):
+        g._check("SELECT", ('"Scheduled"',))

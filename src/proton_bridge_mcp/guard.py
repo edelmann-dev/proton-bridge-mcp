@@ -30,7 +30,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from .bridge import MOVE_SOURCES, MOVE_TARGETS, Kind
+from .bridge import MOVE_SOURCES, MOVE_TARGETS, NOT_WRITABLE, Kind
 from .config import Mode
 from .imap_text import unquote
 
@@ -112,8 +112,8 @@ class GuardedIMAP4(imaplib.IMAP4):
         if name in ("SELECT", "EXAMINE"):
             if len(args) != 1 or not isinstance(args[0], str):
                 raise CommandRefused(f"{name} takes exactly one mailbox name")
-            if name == "SELECT" and self._kind(unquote(args[0])) in (None, Kind.DRAFTS, Kind.CONTAINER):
-                raise CommandRefused("SELECT (read-write) is only allowed for known, non-Drafts mailboxes")
+            if name == "SELECT" and self._kind(unquote(args[0])) in (None, *NOT_WRITABLE):
+                raise CommandRefused("SELECT (read-write) is not allowed for this mailbox")
             return
         if name != "UID":
             return

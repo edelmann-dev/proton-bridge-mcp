@@ -82,7 +82,8 @@ To compare the fingerprint independently, export Bridge's certificate (Bridge â†
 Export TLS certificates) and run `openssl x509 -noout -fingerprint -sha256 -in cert.pem`.
 
 Keep Bridge's IMAP connection mode on **STARTTLS** (Bridge's default); the server does not speak
-implicit SSL.
+implicit SSL. If `setup` or `status --check` hangs and then times out on port 1143, Bridge has
+probably been switched to SSL: switch it back to STARTTLS in Bridge's settings.
 
 ## The two modes
 

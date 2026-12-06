@@ -71,10 +71,13 @@ def get_password(username: str) -> str:
 
 def has_password(username: str) -> bool:
     _check_username(username)
-    result = subprocess.run(  # noqa: S603
-        [SECURITY, "find-generic-password", "-s", SERVICE, "-a", username],
-        capture_output=True,
-        check=False,
-        timeout=TIMEOUT,
-    )
+    try:
+        result = subprocess.run(  # noqa: S603
+            [SECURITY, "find-generic-password", "-s", SERVICE, "-a", username],
+            capture_output=True,
+            check=False,
+            timeout=TIMEOUT,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
     return result.returncode == 0

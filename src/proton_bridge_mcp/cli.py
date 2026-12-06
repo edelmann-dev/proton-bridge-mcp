@@ -147,7 +147,7 @@ def cmd_repin(_: argparse.Namespace) -> int:
         _err("Not changed.")
         return 1
     save_config(replace(cfg, cert_fingerprint=fp))
-    return _check(cfg if cfg.cert_fingerprint == fp else replace(cfg, cert_fingerprint=fp))
+    return _check(replace(cfg, cert_fingerprint=fp, mode=Mode.READ_ONLY))
 
 
 def cmd_mode(args: argparse.Namespace) -> int:

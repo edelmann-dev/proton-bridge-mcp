@@ -63,6 +63,8 @@ _SPECIAL_USE = {
 MOVE_SOURCES = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.TRASH, Kind.SPAM, Kind.FOLDER})
 # Where a message may be moved *to*, at the guard level. Tools narrow this further.
 MOVE_TARGETS = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.TRASH, Kind.FOLDER})
+# Mailboxes no write tool ever opens read-write.
+NOT_WRITABLE = frozenset({Kind.DRAFTS, Kind.OTHER, Kind.CONTAINER})
 # Targets of the generic move_to_folder tool: not Trash (that's the trash tool), not Spam.
 MOVE_TO_FOLDER_TARGETS = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.FOLDER})
 

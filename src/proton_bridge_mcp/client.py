@@ -13,7 +13,7 @@ from typing import Any
 from .bridge import Folder, Kind, classify
 from .config import Config, Mode, require_loopback
 from .guard import GuardedIMAP4
-from .imap_text import mutf7_decode, mutf7_encode, parse_list_response, quote
+from .imap_text import mutf7_decode, parse_list_response, quote
 from .tls import check_peer, pinned_context
 
 log = logging.getLogger(__name__)
@@ -192,6 +192,8 @@ class Session:
         typ, data = self.conn._untagged_response(typ, data, "STATUS")
         self._ok(typ, data, f"STATUS {folder.name}")
         text = b" ".join(d for d in data if isinstance(d, bytes)).decode("ascii", "replace")
+        items = re.search(r"\(([^()]*)\)\s*$", text)  # the status list is the trailing parenthesis
+        text = items.group(1) if items else ""
         out: dict[str, int] = {}
         for key in ("MESSAGES", "UNSEEN"):
             m = re.search(rf"\b{key} (\d+)", text)
@@ -244,10 +246,18 @@ class Session:
         if not uids:
             return []
         imap = self.conn
+        imap.untagged_responses.pop("FETCH", None)  # drop unsolicited/stale FETCH responses
         typ, data = imap._simple_command("UID", "FETCH", ",".join(str(u) for u in uids), items)
         typ, data = imap._untagged_response(typ, data, "FETCH")
         self._ok(typ, data, "FETCH")
-        return parse_fetch(data)
+        # Keep only the UIDs asked for (a server may add unsolicited FETCH responses), one per UID,
+        # preferring the entry that carries the requested literal.
+        wanted = set(uids)
+        best: dict[int, FetchedMessage] = {}
+        for m in parse_fetch(data):
+            if m.uid in wanted and (m.uid not in best or (best[m.uid].literal is None and m.literal is not None)):
+                best[m.uid] = m
+        return [best[u] for u in uids if u in best]
 
     def fetch_headers(self, uids: list[int]) -> list[FetchedMessage]:
         return self.uid_fetch(uids, f"(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")
@@ -307,7 +317,3 @@ class Session:
     def uid_expunge(self, uid: int) -> None:
         typ, data = self.conn._simple_command("UID", "EXPUNGE", str(uid))
         self._ok(typ, data, "UID EXPUNGE")
-
-
-def encode_folder_name(name: str) -> str:
-    return mutf7_encode(name)

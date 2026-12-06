@@ -76,7 +76,10 @@ def fetch_presented_cert(host: str, port: int) -> str:
 
 def pinned_context(pem: str) -> ssl.SSLContext:
     """An SSL context that trusts only the pinned certificate and checks the host name."""
-    ctx = ssl.create_default_context(cadata=pem)
+    if "BEGIN CERTIFICATE" not in pem:
+        raise TLSPinError("no pinned certificate; run `proton-bridge-mcp setup`")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # no system CAs: only the pinned certificate
+    ctx.load_verify_locations(cadata=pem)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = True
     ctx.verify_mode = ssl.CERT_REQUIRED

@@ -7,7 +7,7 @@ import logging
 import ssl
 from collections.abc import Callable
 from datetime import date
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any
 
 import anyio
 from mcp.server import MCPServer
@@ -24,8 +24,6 @@ from .tls import TLSPinError
 from .tools import Mailer, MessageRef
 
 log = logging.getLogger(__name__)
-
-T = TypeVar("T")
 
 INSTRUCTIONS = """\
 Proton Mail access through the local Proton Mail Bridge.

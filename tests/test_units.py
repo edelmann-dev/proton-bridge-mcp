@@ -207,3 +207,23 @@ def test_audit_log_permissions(tmp_path: Path):
     log = AuditLog(tmp_path / "logs" / "audit.jsonl")
     log.write({"tool": "x"})
     assert log.path.stat().st_mode & 0o777 == 0o600
+
+
+def test_html_hidden_elements_and_unsafe_links_dropped():
+    html = (
+        "<p>Visible</p><noscript><img alt='HIDDEN-IMG'><a href='https://evil.test'>HIDDEN-LINK</a></noscript>"
+        "<template><p>HIDDEN-TPL</p></template><a href='java\tscript:x'>js</a><a href=' https://ok.test/a '>ok</a>"
+    )
+    text = html_to_text(html)
+    assert "Visible" in text and "HIDDEN" not in text and "evil" not in text
+    assert "script" not in text
+    assert "(https://ok.test/a)" in text
+
+
+def test_header_caps():
+    raw = (
+        "Subject: " + "x" * 5000 + "\r\nTo: " + ", ".join(f"a{i}@x.test" for i in range(200)) + "\r\n\r\nb\r\n"
+    ).encode()
+    msg = parse_message(raw)
+    assert len(msg["subject"]) == 1000
+    assert len(msg["to"]) == 50
