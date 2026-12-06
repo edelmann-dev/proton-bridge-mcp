@@ -54,8 +54,11 @@ def _write_pem(pem: str) -> Path:
     return path
 
 
-def _pin(host: str, port: int, old_fingerprint: str | None) -> str | None:
-    """Fetch, show and (after confirmation) store Bridge's certificate. Returns its fingerprint."""
+def _pin(host: str, port: int, old_fingerprint: str | None) -> tuple[str, str] | None:
+    """Fetch and show Bridge's certificate; return (PEM, fingerprint) if the user trusts it.
+
+    Nothing is written here: the caller installs the PEM together with the config (``_commit``).
+    """
     print(f"\nConnecting to Bridge at {host}:{port} to read its TLS certificate (no credentials are sent)...")
     pem = fetch_presented_cert(host, port)
     fp = fingerprint_pem(pem)
@@ -70,8 +73,23 @@ def _pin(host: str, port: int, old_fingerprint: str | None) -> str | None:
     )
     if not _yes("Trust and pin this certificate?", default=True):
         return None
-    print(f"Pinned certificate written to {_write_pem(pem)}")
-    return fp
+    return pem, fp
+
+
+def _commit(cfg: Config, pem: str) -> None:
+    """Install the pinned certificate and the config together; restore the old pair if either fails."""
+    old_pem = cert_path().read_text(encoding="ascii") if cert_path().exists() else None
+    old_cfg = config_path().read_text(encoding="utf-8") if config_path().exists() else None
+    try:
+        _write_pem(pem)
+        save_config(cfg)
+    except BaseException:
+        if old_pem is not None:
+            _write_pem(old_pem)
+        if old_cfg is not None:
+            config_path().write_text(old_cfg, encoding="utf-8")
+        raise
+    print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()} (mode: {cfg.mode.value})")
 
 
 def cmd_setup(_: argparse.Namespace) -> int:
@@ -90,10 +108,11 @@ def cmd_setup(_: argparse.Namespace) -> int:
     port = int(_ask("Bridge IMAP port", str(existing.port if existing else DEFAULT_PORT)))
     require_loopback(host)
 
-    fp = _pin(host, port, existing.cert_fingerprint if existing else None)
-    if fp is None:
+    pinned = _pin(host, port, existing.cert_fingerprint if existing else None)
+    if pinned is None:
         _err("Not pinned; setup stopped. Nothing was changed.")
         return 1
+    pem, fp = pinned
 
     username = _ask("Bridge IMAP username (usually your Proton address)", existing.username if existing else "")
     if not username:
@@ -124,7 +143,7 @@ def cmd_setup(_: argparse.Namespace) -> int:
         max_body_chars=existing.max_body_chars if existing else Config.max_body_chars,
         cert_fingerprint=fp,
     )
-    print(f"\nConfig written to {save_config(cfg)} (mode: {cfg.mode.value})")
+    _commit(cfg, pem)
 
     print("\nTesting the connection (read-only)...")
     rc = _check(replace(cfg, mode=Mode.READ_ONLY))
@@ -142,11 +161,12 @@ def cmd_repin(_: argparse.Namespace) -> int:
     if not sys.stdin.isatty():
         _err("repin is interactive; run it in a terminal.")
         return 2
-    fp = _pin(cfg.host, cfg.port, cfg.cert_fingerprint)
-    if fp is None:
+    pinned = _pin(cfg.host, cfg.port, cfg.cert_fingerprint)
+    if pinned is None:
         _err("Not changed.")
         return 1
-    save_config(replace(cfg, cert_fingerprint=fp))
+    pem, fp = pinned
+    _commit(replace(cfg, cert_fingerprint=fp), pem)
     return _check(replace(cfg, cert_fingerprint=fp, mode=Mode.READ_ONLY))
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Iterator
 from email import policy
 from email.header import Header, decode_header
 from email.message import Message
@@ -74,7 +75,7 @@ def _decode_header_value(value: Any) -> str:
             cs = charset if charset and charset != "unknown-8bit" else "utf-8"
             try:
                 out.append(chunk.decode(cs, "replace"))
-            except LookupError:
+            except (LookupError, UnicodeError):
                 out.append(chunk.decode("utf-8", "replace"))
         else:
             out.append(chunk.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
@@ -213,7 +214,7 @@ def _part_text(part: Message) -> str:
     charset = part.get_content_charset() or "utf-8"
     try:
         return payload.decode(charset, "replace")
-    except LookupError:
+    except (LookupError, UnicodeError):  # unknown charset, or one (e.g. idna) that rejects "replace"
         return payload.decode("utf-8", "replace")
 
 
@@ -228,6 +229,16 @@ def _filename(part: Message) -> str | None:
     return _clean_header(name) if name else None
 
 
+def _leaves(part: Message) -> Iterator[Message]:
+    """Leaf parts of the message body, without descending into attached messages."""
+    if part.get_content_maintype() == "multipart" and part.is_multipart():
+        for sub in part.get_payload():
+            if isinstance(sub, Message):
+                yield from _leaves(sub)
+    else:
+        yield part
+
+
 def parse_message(raw: bytes) -> dict[str, Any]:
     """Headers, best plain-text body, and attachment metadata (never attachment contents)."""
     msg = BytesParser(policy=policy.compat32).parsebytes(raw)
@@ -235,10 +246,19 @@ def parse_message(raw: bytes) -> dict[str, Any]:
     plain: list[str] = []
     html: list[str] = []
     attachments: list[dict[str, Any]] = []
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
+    for part in _leaves(msg):
         ctype = part.get_content_type()
+        if ctype == "message/rfc822" or part.get_content_maintype() == "message":
+            # An attached/forwarded message: metadata only, never its text.
+            if len(attachments) < MAX_ATTACHMENTS:
+                attachments.append(
+                    {
+                        "filename": _filename(part) or "(attached message)",
+                        "content_type": ctype,
+                        "size_bytes": len(part.as_bytes()),
+                    }
+                )
+            continue
         disposition = _clean_header(part.get("Content-Disposition")).split(";")[0].strip().lower()
         filename = _filename(part)
         if disposition == "attachment" or filename or not ctype.startswith("text/"):

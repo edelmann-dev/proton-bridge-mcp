@@ -227,3 +227,51 @@ def test_header_caps():
     msg = parse_message(raw)
     assert len(msg["subject"]) == 1000
     assert len(msg["to"]) == 50
+
+
+def test_idna_charset_does_not_crash():
+    raw = b"Subject: =?idna?q?x?=\r\nContent-Type: text/plain; charset=idna\r\n\r\nh\xc3\xa9llo\r\n"
+    msg = parse_message(raw)
+    assert "llo" in msg["body"]
+
+
+def test_attached_message_is_metadata_only():
+    inner = "From: x@y.test\r\nSubject: inner\r\n\r\nINNER SECRET TEXT\r\n"
+    raw = (
+        'Subject: outer\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        "--b\r\nContent-Type: text/plain\r\n\r\nouter body\r\n"
+        '--b\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename="fwd.eml"\r\n\r\n'
+        + inner
+        + "--b--\r\n"
+    ).encode()
+    msg = parse_message(raw)
+    assert "outer body" in msg["body"] and "INNER" not in msg["body"]
+    assert [a["filename"] for a in msg["attachments"]] == ["fwd.eml"]
+    assert msg["attachments"][0]["content_type"] == "message/rfc822"
+
+
+def test_audit_write_loops_on_short_writes(tmp_path, monkeypatch):
+    import json
+    import os
+
+    from proton_bridge_mcp.audit import AuditLog
+
+    real = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:7]))
+    log = AuditLog(tmp_path / "a.jsonl")
+    log.write({"tool": "x", "subject": "y" * 100})
+    assert json.loads(log.path.read_text())["subject"] == "y" * 100
+
+
+def test_setup_commit_restores_old_pair_on_failure(tmp_path, monkeypatch):
+    from proton_bridge_mcp import cli
+    from proton_bridge_mcp.config import cert_path, config_path
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    old = Config(username="u", cert_fingerprint="OLD")
+    cli._commit(old, "OLD PEM")
+    monkeypatch.setattr(cli, "save_config", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        cli._commit(Config(username="u", cert_fingerprint="NEW"), "NEW PEM")
+    assert cert_path().read_text() == "OLD PEM"
+    assert load_config(config_path()).cert_fingerprint == "OLD"

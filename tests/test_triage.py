@@ -336,3 +336,54 @@ def test_unsolicited_fetch_responses_never_widen_authorization(bridge, triage):
     mailer.mark_read([ref_a])
     assert bridge.msgs[a].seen and not bridge.msgs[b].seen
     assert_invariants(bridge, sessions, {"INBOX": {ref_a.uid}})
+
+
+def test_unwritable_audit_log_blocks_writes_up_front(bridge, triage, tmp_path):
+    mailer, sessions = triage
+    gid = bridge.add("x")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+    blocked = tmp_path / "ro"
+    blocked.mkdir(mode=0o500)
+    mailer.audit.path = blocked / "audit.jsonl"
+    try:
+        with pytest.raises(MailError, match="audit log"):
+            mailer.mark_read([ref])
+    finally:
+        blocked.chmod(0o700)
+    assert not bridge.msgs[gid].seen
+    assert not any(c[0] == "SELECT" for c in sessions.sent)
+
+
+def test_audit_failure_after_write_keeps_result(bridge, triage, monkeypatch):
+    mailer, _ = triage
+    gid = bridge.add("x")
+    ref = ref_of(bridge, mailer, "INBOX", gid)
+
+    def boom(entry):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mailer.audit, "write", boom)
+    r = mailer.mark_read([ref])["results"][0]
+    assert r["outcome"] == "changed" and "audit_error" in r and r["undo"]["tool"] == "mark_unread"
+
+
+def test_verification_failure_keeps_moves_and_undo(bridge, triage, monkeypatch):
+    """If re-reading the target fails after MOVE, the move is still reported (with the COPYUID undo)."""
+    mailer, _ = triage
+    gids = [bridge.add(f"m{i}") for i in range(2)]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    real_locate = mailer._locate
+    calls = {"n": 0}
+
+    def flaky(s, folder, gid):
+        calls["n"] += 1
+        if calls["n"] > len(refs):  # pre-checks pass, post-move lookups fail
+            raise MailError("EXAMINE failed")
+        return real_locate(s, folder, gid)
+
+    monkeypatch.setattr(mailer, "_locate", flaky)
+    res = mailer.archive(refs)
+    assert [r["outcome"] for r in res["results"]] == ["unverified", "unverified"]
+    assert all(r["undo"]["tool"] == "move_to_folder" for r in res["results"])
+    assert all(bridge.msgs[g].folder == "Archive" for g in gids)
+    assert len(audit_lines(mailer)) == 2
