@@ -1,7 +1,6 @@
 # Releases from Conventional Commits with release-please: on every push to
 # main it opens/updates a release PR (version bump in pyproject.toml, uv.lock,
-# the Homebrew formula and the Claude Desktop extension manifest, plus
-# CHANGELOG.md). Merging that PR tags vX.Y.Z and publishes the GitHub release.
+# the Homebrew formula and the README's uv fallback line, plus CHANGELOG.md). Merging that PR tags vX.Y.Z and publishes the GitHub release.
 #
 # PRs created with GITHUB_TOKEN don't trigger pull_request workflows, so this
 # dispatches ci.yml and security.yml on the release branch (workflow_dispatch
