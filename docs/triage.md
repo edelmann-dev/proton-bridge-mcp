@@ -34,7 +34,8 @@ Why a label and not something else:
 - **Labels are reversible and non-destructive:** removing the label is the undo, and the message
   never moves.
 
-When you've handled a message, remove the label yourself, or ask Claude to `remove_label` it.
+When you've handled a message, remove the label yourself, or ask Claude to `remove_label` it (with your
+approval).
 
 ## Permissions
 
@@ -45,7 +46,8 @@ are what a malicious email would want, because they hide mail. So:
 | Tool | Setting | Why |
 |---|---|---|
 | `list_folders`, `search_messages`, `read_message` | Always allow | read-only |
-| `add_label`, `remove_label` | Always allow (or Needs approval, if you prefer) | only adds or removes a highlight |
+| `add_label` | Always allow (or Needs approval, if you prefer) | only adds a highlight |
+| `remove_label` | Needs approval | it isn't limited to the two triage labels, so it could strip your own labels or un-highlight something |
 | `flag`, `unflag` | Needs approval | your stars stay yours |
 | `mark_read`, `mark_unread` | Needs approval | read state is your signal |
 | `archive`, `move_to_folder` | Needs approval | makes mail leave the Inbox |
@@ -55,7 +57,9 @@ are what a malicious email would want, because they hide mail. So:
 **Manual** mode for triage chats: in Auto mode, Desktop's automated check may let a "Needs approval"
 tool run without asking.
 
-**Claude Code:** put this in `~/.claude/settings.json` (merge into `"permissions"`). `ask` rules
+**Claude Code:** put this in `~/.claude/settings.json`, replacing any `mcp__proton-mail__*` entries
+already in `"permissions"` (for example a preset from the README). Rules are evaluated deny → ask →
+allow, so an old `ask` or `deny` entry for `add_label` would override the `allow` below. `ask` rules
 prompt even in auto mode.
 
 ```json
@@ -65,10 +69,10 @@ prompt even in auto mode.
       "mcp__proton-mail__list_folders",
       "mcp__proton-mail__search_messages",
       "mcp__proton-mail__read_message",
-      "mcp__proton-mail__add_label",
-      "mcp__proton-mail__remove_label"
+      "mcp__proton-mail__add_label"
     ],
     "ask": [
+      "mcp__proton-mail__remove_label",
       "mcp__proton-mail__flag", "mcp__proton-mail__unflag",
       "mcp__proton-mail__mark_read", "mcp__proton-mail__mark_unread",
       "mcp__proton-mail__archive", "mcp__proton-mail__move_to_folder"
