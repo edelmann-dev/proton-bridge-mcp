@@ -204,9 +204,11 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
 ## 6. Release flow (CI/CD)
 
 1. **Pre-flight** (`release.yml`, on push to `main`): python-semantic-release creates the release commit and tag
-   **locally** (`version --no-push --no-vcs-release`) and hands them to the other jobs of the same run as a
+   **locally** (`version --no-push --no-vcs-release`; if no release is due, i.e. no new tag was created, the
+   workflow stops here successfully) and hands them to the other jobs of the same run as a
    `git bundle` artifact; the build and install-test matrix (x86_64 + aarch64) runs from exactly that commit.
-   Failure → nothing is pushed, nothing is public.
+   Failure → nothing is pushed, nothing is public; recovery is a fix on `main` (the next push runs pre-flight again)
+   or re-running `release.yml` (`workflow_dispatch`); no tag exists yet, so `package.yml` is not involved.
 2. **Push** with `git push --atomic origin HEAD:main refs/tags/vX.Y.Z` (both or neither, so a moved `main` can never
    leave an orphan, immutable tag); create a **draft** GitHub release; dispatch the release build with
    `gh workflow run package.yml --ref vX.Y.Z` (this one job gets `actions: write`; `workflow_dispatch` is allowed with
