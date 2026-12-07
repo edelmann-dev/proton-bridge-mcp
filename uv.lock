@@ -633,7 +633,7 @@ wheels = [
 
 [[package]]
 name = "proton-bridge-mcp"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },
@@ -670,7 +670,7 @@ dev = [
 
 [[package]]
 name = "proton-bridge-mcp-readonly"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/readonly" }
 dependencies = [
     { name = "mcp" },

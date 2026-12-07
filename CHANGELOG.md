@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.3.0 (2026-12-07)
+
+### Features
+
+- Add Linux credential sources, managed mode, pinning from a file and headless setup
+  ([#16](https://github.com/edelmann-dev/proton-bridge-mcp/pull/16),
+  [`d105463`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/d105463c2be9bc17e7c66b47c3cd2f6281f6da1a))
+
+
 ## v0.2.0 (2026-12-07)
 
 ### Features
