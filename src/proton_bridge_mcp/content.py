@@ -56,9 +56,9 @@ _TO_SPACE = dict.fromkeys((9, 10, 11, 12, 13, 133, 8232, 8233), " ")
 _SPACES_RE = re.compile(" {2,}")
 # Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
 # as UTF-8, so they would break JSON output and the audit log: replace them.
-_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")  # escapes parsed by re, not by Python
 # Surrogates other than surrogateescape's U+DC80..U+DCFF, which encode raw 8-bit header bytes.
-_NON_ESCAPE_SURROGATE_RE = re.compile("[\ud800-\udc7f\udd00-\udfff]")
+_NON_ESCAPE_SURROGATE_RE = re.compile(r"[\ud800-\udc7f\udd00-\udfff]")
 # A MIME type is two RFC 2045 tokens; anything else is reported as application/octet-stream.
 _MIME_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]{1,127}/[a-z0-9!#$&^_.+-]{1,127}")
 

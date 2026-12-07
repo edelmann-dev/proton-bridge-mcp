@@ -70,7 +70,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONTROL_BYTES_RE = re.compile(rb"[\x00-\x1f\x7f]")
 # Every pattern below is used with fullmatch().
 QUOTED_RE = re.compile(r'"(?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\["\\])*"')  # printable 7-bit ASCII
-_ATOM_RE = re.compile(r"[!#$&'+-\[^-z|}~]+")  # atom chars: no ( ) { space CTL % * " \ ]
+_ATOM_RE = re.compile(r"[!#$&'+,\-./0-9:;<=>?@A-Z\[\^_`a-z|}~]+")  # atom chars: no ( ) { space CTL % * " \ ]
 _DATE_RE = re.compile(r"(?:[1-9]|[0-3][0-9])-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{4}")
 _HEADER_NAME_RE = re.compile(r"[A-Za-z0-9-]+")
 _STATUS_ITEMS_RE = re.compile(
