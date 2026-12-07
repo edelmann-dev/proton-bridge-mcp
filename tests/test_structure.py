@@ -16,8 +16,11 @@ import proton_bridge_mcp
 from proton_bridge_mcp.guard import READ_ONLY_COMMANDS, READ_UID_SUBCOMMANDS
 
 READ_PKG = Path(proton_bridge_mcp.__file__).parent
-READ_FILES = sorted(READ_PKG.glob("*.py"))
+READ_FILES = sorted(READ_PKG.rglob("*.py"))
 SEND_METHODS = {"_simple_command", "_command", "send", "uid", "xatom"}
+RAW_SOCKET = {"sendall", "sendmsg", "sendto", "socket", "makefile"}
+# The one place that talks to a raw socket: the trust-on-first-use certificate read (a fixed STARTTLS only).
+RAW_SOCKET_ALLOWED = {("tls.py", "fetch_presented_cert")}
 
 
 def _tree(path: Path) -> ast.Module:
@@ -45,6 +48,32 @@ def test_read_package_never_imports_triage(path: Path) -> None:
             continue
         assert not any("triage" in m for m in mods), f"{path.name}:{node.lineno} imports {mods}"
     assert "proton_bridge_mcp_triage" not in path.read_text(encoding="utf-8"), path.name
+
+
+def _functions(tree: ast.Module) -> dict[ast.AST, str]:
+    """Map every node to the name of the top-level function it sits in ("" at module level)."""
+    owner: dict[ast.AST, str] = {}
+    for top in tree.body:
+        name = top.name if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
+        for node in ast.walk(top):
+            owner[node] = name
+    return owner
+
+
+@pytest.mark.parametrize("path", [p for p in READ_FILES if p.name != "guard.py"], ids=lambda p: p.name)
+def test_read_package_has_no_other_way_to_the_socket(path: Path) -> None:
+    """No raw socket writes, and no references to imaplib's command machinery other than direct calls."""
+    tree = _tree(path)
+    owner = _functions(tree)
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        where = f"{path.name}:{node.lineno}"
+        if node.attr in RAW_SOCKET and id(node) in called and (path.name, owner[node]) not in RAW_SOCKET_ALLOWED:
+            pytest.fail(f"{where}: raw socket access .{node.attr}()")
+        if node.attr in {"_simple_command", "_command", "xatom"} and id(node) not in called:
+            pytest.fail(f"{where}: .{node.attr} referenced without being called (aliasing)")
 
 
 @pytest.mark.parametrize("path", [p for p in READ_FILES if p.name != "guard.py"], ids=lambda p: p.name)

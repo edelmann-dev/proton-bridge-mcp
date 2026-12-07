@@ -188,9 +188,10 @@ class TriageMailer(Mailer):
                     **extra,
                 }
             )
-        except OSError as e:
-            log.error("audit log write failed: %s", e)
-            audit_error = f"could not write the audit log entry: {e}"
+        except Exception as e:  # noqa: BLE001 - the change happened: report it, never lose the result
+            log.error("audit log write failed: %s", type(e).__name__)
+            detail = str(e) if isinstance(e, OSError) else type(e).__name__
+            audit_error = f"could not write the audit log entry: {detail}"
         # Message-ID and subject are sender-controlled: they go to the audit log, not into the result.
         return {
             "ref": t.ref.model_dump(),

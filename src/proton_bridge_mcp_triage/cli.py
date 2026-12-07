@@ -10,14 +10,16 @@ from __future__ import annotations
 import argparse
 import logging
 from dataclasses import replace
-
-from mcp.server import MCPServer
+from typing import TYPE_CHECKING
 
 from proton_bridge_mcp import cli as base
 from proton_bridge_mcp import keychain
 from proton_bridge_mcp.config import Config, ConfigError, Mode, audit_log_path, load_config, save_config
 
 from .audit import AuditLog
+
+if TYPE_CHECKING:
+    from mcp.server import MCPServer
 
 
 def _choose_mode(existing: Config | None) -> Mode:
@@ -30,7 +32,11 @@ def _choose_mode(existing: Config | None) -> Mode:
 
 
 def _status_lines(cfg: Config) -> list[str]:
-    return [f"mode:      {cfg.mode.value}", f"audit log: {audit_log_path()}"]
+    return [f"mode:      {cfg.mode.value}"]
+
+
+def _status_tail(cfg: Config) -> list[str]:
+    return [f"audit log: {audit_log_path()}"]
 
 
 def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServer:
@@ -40,7 +46,7 @@ def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServ
     from .tools import TriageMailer
 
     mailer = TriageMailer(cfg, pem, keychain.get_password, audit=AuditLog())
-    logging.getLogger(__name__).info("triage mode: write tools registered")
+    logging.getLogger(__name__).info("starting in triage mode (write tools registered)")
     return build_server(lambda: mailer, Mode.TRIAGE)
 
 
@@ -62,7 +68,14 @@ def _add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     p_mode.set_defaults(func=cmd_mode)
 
 
-FULL = base.Build(choose_mode=_choose_mode, status_lines=_status_lines, make_server=_server, add_commands=_add_commands)
+FULL = base.Build(
+    choose_mode=_choose_mode,
+    status_lines=_status_lines,
+    status_tail=_status_tail,
+    make_server=_server,
+    add_commands=_add_commands,
+    setup_help="interactive: pin Bridge's cert, store the password, choose the mode",
+)
 
 
 def main(argv: list[str] | None = None) -> int:

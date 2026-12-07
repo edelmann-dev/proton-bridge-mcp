@@ -17,20 +17,18 @@ Only the full build in triage mode uses this class; in read-only mode it uses th
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from proton_bridge_mcp.bridge import Kind
-from proton_bridge_mcp.guard import CommandRefused, GuardedIMAP4, parse_uidset
+from proton_bridge_mcp.guard import QUOTED_RE, CommandRefused, GuardedIMAP4, parse_uidset
 from proton_bridge_mcp.imap_text import unquote
 
 from .rules import MOVE_SOURCES, MOVE_TARGETS, NOT_WRITABLE
 
 WRITE_UID_SUBCOMMANDS = frozenset({"STORE", "COPY", "MOVE", "EXPUNGE"})
 _STORE_FLAGS = frozenset({"(\\Seen)", "(\\Flagged)", "(\\Deleted)"})
-_QUOTED_RE = re.compile(r'^"(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"$')
 
 
 class TriageIMAP4(GuardedIMAP4):
@@ -59,7 +57,7 @@ class TriageIMAP4(GuardedIMAP4):
 
     def _check(self, name: str, args: tuple[Any, ...]) -> None:
         if name == "SELECT":
-            if len(args) != 1 or not isinstance(args[0], str) or not _QUOTED_RE.match(args[0]):
+            if len(args) != 1 or not isinstance(args[0], str) or not QUOTED_RE.fullmatch(args[0]):
                 raise CommandRefused("SELECT takes exactly one quoted mailbox name")
             if self._kind(unquote(args[0])) in (None, *NOT_WRITABLE):
                 raise CommandRefused("SELECT (read-write) is not allowed for this mailbox")
@@ -97,13 +95,13 @@ class TriageIMAP4(GuardedIMAP4):
             if flags == "(\\Deleted)" and selected_kind is not Kind.LABEL:
                 raise CommandRefused("\\Deleted may only be set in a Labels/ mailbox (it removes the label)")
         elif sub == "COPY":
-            if len(args) != 3 or not _QUOTED_RE.match(str(args[2])):
+            if len(args) != 3 or not QUOTED_RE.fullmatch(str(args[2])):
                 raise CommandRefused("UID COPY takes a UID set and a quoted target mailbox")
             target = unquote(str(args[2]))
             if self._kind(target) is not Kind.LABEL:
                 raise CommandRefused("UID COPY may only target a Labels/ mailbox (it adds a label)")
         elif sub == "MOVE":
-            if len(args) != 3 or not _QUOTED_RE.match(str(args[2])):
+            if len(args) != 3 or not QUOTED_RE.fullmatch(str(args[2])):
                 raise CommandRefused("UID MOVE takes a UID set and a quoted target mailbox")
             target = unquote(str(args[2]))
             if target == self.selected:

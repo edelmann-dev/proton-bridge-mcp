@@ -475,7 +475,6 @@ def _public_methods() -> set[str]:
 def test_allowed_methods_are_exactly_these() -> None:
     assert {
         "capability",
-        "list",
         "login",
         "logout",
         "noop",
@@ -486,9 +485,7 @@ def test_allowed_methods_are_exactly_these() -> None:
         "response",
         "send",
         "shutdown",
-        "socket",
         "starttls",
-        "status",
     } == ALLOWED_METHODS
     assert _public_methods() >= ALLOWED_METHODS
 
@@ -505,8 +502,11 @@ def test_every_other_public_method_is_a_refusing_stub(cls) -> None:
         "create",
         "delete",
         "expunge",
+        "list",
         "rename",
         "select",
+        "socket",
+        "status",
         "store",
         "subscribe",
         "uid",
@@ -590,3 +590,125 @@ def test_read_only_guard_refuses_writes_on_a_live_session(bridge) -> None:
         assert len(bridge.log) == before
     finally:
         g.logout()
+
+
+# -- review round 1: argument shapes, literals, reconnects, LOGIN through imaplib ------------
+
+
+def test_none_arguments_refused() -> None:
+    """imaplib silently drops None arguments, so the checked and the sent command would differ."""
+    for name, args in [
+        ("LOGIN", (None, '"pw"')),
+        ("LOGIN", ("user", None)),
+        ("UID", ("SEARCH", "HEADER", None, '"x"')),
+    ]:
+        with pytest.raises(CommandRefused, match="unsupported type"):
+            ro()._check_args(name, args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("user", "pw"),  # unquoted password
+        ("user", 'pw" EXTRA {5}'),
+        ("user", '"x" {40}'),
+        (b'"user\xff"', b'"pw"'),
+        (b"user", b'"p\xffw"'),
+        ("user", '"pé"'),
+    ],
+)
+def test_login_password_must_be_a_quoted_ascii_string(args) -> None:
+    with pytest.raises(CommandRefused):
+        ro()._check("LOGIN", args)
+
+
+@pytest.mark.parametrize("bad", [b"a\r\nb", b"a\nb", b"a\x00b"])
+def test_literal_without_line_breaks(bad: bytes) -> None:
+    g = ro("INBOX")
+    g.literal = bad
+    with pytest.raises(CommandRefused, match="control characters"):
+        g._check_args("UID", ("SEARCH", "SUBJECT"))
+
+
+def test_shape_helpers_refuse_a_trailing_newline() -> None:
+    with pytest.raises(CommandRefused):
+        parse_uidset("1\n")
+    with pytest.raises(CommandRefused):
+        check_fetch_items("(UID)\n")
+    with pytest.raises(CommandRefused):
+        check_search(("FROM", '"a"\n'), False)
+    with pytest.raises(CommandRefused):
+        check_search(("SINCE", "1-Dec-2026\n"), False)
+
+
+READ_WIRE = {"CAPABILITY", "STARTTLS", "LOGIN", "LIST", "EXAMINE", "STATUS", "NOOP", "LOGOUT"}
+
+
+def _assert_only_reads(lines: list[tuple[str | None, str]]) -> None:
+    for _, line in lines:
+        words = line.split()
+        assert words[0].upper() in READ_WIRE | {"UID"}, line
+        if words[0].upper() == "UID":
+            assert words[1].upper() in ("SEARCH", "FETCH"), line
+
+
+@pytest.mark.parametrize("cls", [GuardedIMAP4, TriageIMAP4])
+def test_unbound_imaplib_methods_send_only_reads(bridge, cls) -> None:
+    """Bypass the stubs: call imaplib's own implementation of every refused method; _command must hold."""
+    bridge.add("a message")
+    g = _connect(bridge, cls)
+    try:
+        before = len(bridge.log)
+        for name in sorted(_public_methods() - ALLOWED_METHODS):
+            try:
+                getattr(imaplib.IMAP4, name)(g, *_dummy_args(getattr(imaplib.IMAP4, name)))
+            except (CommandRefused, imaplib.IMAP4.error, TypeError, ValueError):
+                pass
+        _assert_only_reads(bridge.log[before:])
+        assert bridge.perma_deleted == []
+        assert all(not m.seen and not m.flagged for m in bridge.msgs.values())
+    finally:
+        g.shutdown()
+
+
+def test_open_cannot_reconnect_a_session(bridge) -> None:
+    g = _connect(bridge, GuardedIMAP4)
+    try:
+        with pytest.raises(CommandRefused, match="reconnecting"):
+            g.open("127.0.0.1", bridge.port)
+        assert isinstance(g.sock, ssl.SSLSocket)
+    finally:
+        g.logout()
+
+
+@pytest.mark.parametrize(
+    "user,password",
+    [
+        ("u\r\nx1 SELECT INBOX", FakeBridge.PASSWORD),
+        (FakeBridge.USER, "p\r\nx1 SELECT INBOX"),
+        (FakeBridge.USER + "\x00", FakeBridge.PASSWORD),
+        ("bob smith", FakeBridge.PASSWORD),  # refused where imaplib sends it unquoted; quoted (login fails) elsewhere
+    ],
+)
+def test_login_through_imaplib_on_a_live_session(bridge, user: str, password: str) -> None:
+    """Whatever this Python's imaplib does to LOGIN arguments, control characters never reach the socket."""
+    g = GuardedIMAP4("127.0.0.1", bridge.port, timeout=5)
+    try:
+        g.starttls(ssl_context=pinned_context(bridge.cert_pem.decode()))
+        before = len(bridge.log)
+        refused: CommandRefused | None = None
+        try:
+            g.login(user, password)
+        except CommandRefused as e:
+            refused = e
+        except imaplib.IMAP4.error:
+            assert user == "bob smith"  # only the harmless quoted case may reach the server (and fail login)
+        else:
+            pytest.fail("login with a bad user name or password succeeded")
+        if refused is not None:
+            assert password not in str(refused)
+            assert user not in str(refused)
+            assert len(bridge.log) == before
+        assert all("SELECT" not in line for _, line in bridge.log)
+    finally:
+        g.shutdown()

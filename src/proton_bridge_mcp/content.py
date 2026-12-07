@@ -29,7 +29,6 @@ UNTRUSTED_NOTICE = (
 MAX_HEADER_CHARS = 1000
 MAX_ADDRESSES = 50
 MAX_ATTACHMENTS = 100
-MAX_CONTENT_TYPE_CHARS = 255
 
 
 def new_nonce() -> str:
@@ -53,6 +52,19 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
 _INVISIBLE_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
+# Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
+# as UTF-8, so they would break JSON output and the audit log: replace them.
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+# Surrogates other than surrogateescape's U+DC80..U+DCFF, which encode raw 8-bit header bytes.
+_NON_ESCAPE_SURROGATE_RE = re.compile("[\ud800-\udc7f\udd00-\udfff]")
+# A MIME type is two RFC 2045 tokens; anything else is reported as application/octet-stream.
+_MIME_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]{1,127}/[a-z0-9!#$&^_.+-]{1,127}")
+
+
+def _no_surrogates(text: str) -> str:
+    return _SURROGATE_RE.sub("\ufffd", text)
+
+
 def _strip_invisible(text: str) -> str:
     return _INVISIBLE_RE.sub("", text)
 
@@ -69,7 +81,7 @@ def _decode_header_value(value: Any) -> str:
     try:
         parts = decode_header(value if isinstance(value, (str, Header)) else str(value))
     except Exception:  # noqa: BLE001 - malformed encoded-words: keep the raw text
-        return str(value)
+        return _no_surrogates(str(value))
     out = []
     for chunk, charset in parts:
         if isinstance(chunk, bytes):
@@ -79,9 +91,11 @@ def _decode_header_value(value: Any) -> str:
             except (LookupError, UnicodeError):
                 out.append(chunk.decode("utf-8", "replace"))
         else:
+            chunk = _NON_ESCAPE_SURROGATE_RE.sub("\ufffd", chunk)
             out.append(chunk.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
     # decode_header drops the whitespace between an encoded-word and plain text; rejoin sensibly.
-    return "".join(out) if len(parts) == 1 else " ".join(p.strip() for p in out)
+    text = "".join(out) if len(parts) == 1 else " ".join(p.strip() for p in out)
+    return _no_surrogates(text)
 
 
 def _addresses(value: Any) -> list[str]:
@@ -214,9 +228,10 @@ def _part_text(part: Message) -> str:
         return ""
     charset = part.get_content_charset() or "utf-8"
     try:
-        return payload.decode(charset, "replace")
+        text = payload.decode(charset, "replace")
     except (LookupError, UnicodeError):  # unknown charset, or one (e.g. idna) that rejects "replace"
-        return payload.decode("utf-8", "replace")
+        text = payload.decode("utf-8", "replace")
+    return _no_surrogates(text)
 
 
 def _filename(part: Message) -> str | None:
@@ -231,8 +246,9 @@ def _filename(part: Message) -> str | None:
 
 
 def _content_type(part: Message) -> str:
-    """The part's MIME type, cleaned like a header and capped (it is sender-controlled text)."""
-    return _clean_header(part.get_content_type())[:MAX_CONTENT_TYPE_CHARS]
+    """The part's MIME type if it is a plain type/subtype, else application/octet-stream (it is sender text)."""
+    ctype = part.get_content_type()
+    return ctype if _MIME_TYPE_RE.fullmatch(ctype) else "application/octet-stream"
 
 
 def _leaves(part: Message, *, root: bool = True) -> Iterator[Message]:

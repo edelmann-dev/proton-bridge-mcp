@@ -342,14 +342,62 @@ def test_named_inline_multipart_is_metadata_but_named_root_is_body():
     assert "root body" in parse_message(root)["body"]
 
 
-def test_attachment_content_type_is_cleaned_and_capped():
-    raw = (
+def _with_attachment_type(ctype: bytes, filename: bytes = b'filename="f.bin"') -> bytes:
+    return (
         b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
         b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
         b"--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
-        b"--b\r\nContent-Type: application/x\x1b[31m\xe2\x80\xaeevil" + b"y" * 3000 + b"\r\n"
-        b'Content-Disposition: attachment; filename="f.bin"\r\n\r\nxx\r\n--b--\r\n'
+        b"--b\r\nContent-Type: " + ctype + b"\r\n"
+        b"Content-Disposition: attachment; " + filename + b"\r\n\r\nxx\r\n--b--\r\n"
     )
-    (att,) = parse_message(raw)["attachments"]
-    assert "\x1b" not in att["content_type"] and "‮" not in att["content_type"]
-    assert len(att["content_type"]) <= 255
+
+
+@pytest.mark.parametrize(
+    "ctype",
+    [
+        b"application/x\x1b[31mevil",
+        b"application/" + b"y" * 3000,
+        b"application/=?utf-8?q?pdf_=E2=9C=85_verified?=",
+        b"application/pdf\xe2\x80\xae",
+    ],
+)
+def test_attachment_content_type_only_plain_mime_types(ctype: bytes):
+    (att,) = parse_message(_with_attachment_type(ctype))["attachments"]
+    assert att["content_type"] == "application/octet-stream"
+
+
+def test_attachment_content_type_kept_when_plain():
+    (att,) = parse_message(_with_attachment_type(b"application/vnd.ms-excel"))["attachments"]
+    assert att["content_type"] == "application/vnd.ms-excel"
+
+
+CRAFTED = [
+    "=?unicode_escape?Q?Invoice_=5Cud800?=",
+    "=?raw_unicode_escape?Q?Invoice_=5Cud800?=",
+    "=?utf-7?Q?Invoice_+2AA-?=",
+]
+
+
+@pytest.mark.parametrize("subject", CRAFTED)
+def test_lone_surrogates_from_encoded_words_are_replaced(subject: str):
+    import json
+
+    raw = f"From: Mallory {subject} <m@evil.test>\r\nSubject: {subject}\r\nMessage-ID: <{subject}@x>\r\n\r\nhi".encode()
+    parsed = parse_message(raw)
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")  # no lone surrogate survives
+    assert "Invoice" in parsed["subject"]
+
+
+def test_lone_surrogates_in_bodies_and_file_names_are_replaced():
+    import json
+
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b'--b\r\nContent-Type: text/plain; charset="unicode_escape"\r\n\r\nbody \\ud800 end\r\n'
+        b"--b\r\nContent-Type: application/octet-stream\r\n"
+        b"Content-Disposition: attachment; filename*=utf-7''a+2AA-b.bin\r\n\r\nxx\r\n--b--\r\n"
+    )
+    parsed = parse_message(raw)
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    assert "body" in parsed["body"]

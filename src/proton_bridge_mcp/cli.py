@@ -52,6 +52,7 @@ def _read_only_server(cfg: Config | None, pem: str | None, problem: str | None) 
             "config asks for %s mode; this read-only build has no write tools and ignores it", cfg.mode.value
         )
     mailer = Mailer(cfg, pem, keychain.get_password)
+    logging.getLogger(__name__).info("starting in read-only mode")
     return build_server(lambda: mailer)
 
 
@@ -66,8 +67,10 @@ class Build:
 
     # setup: choose the mode to save; None keeps the existing config's mode (read-only if new)
     choose_mode: Callable[[Config | None], Mode] | None = None
-    # status: lines describing the mode (and anything else build-specific)
+    # status: lines describing the mode, and lines printed last
     status_lines: Callable[[Config], list[str]] = _read_only_status
+    status_tail: Callable[[Config], list[str]] = field(default=lambda cfg: [])
+    setup_help: str = "interactive: pin Bridge's cert, store the password"
     # serve: the MCP server for a loaded config, or for "not set up" (cfg/pem None, problem set)
     make_server: Callable[[Config | None, str | None, str | None], MCPServer] = _read_only_server
     # extra subcommands: called with the subparsers object
@@ -148,7 +151,7 @@ def _commit(cfg: Config, pem: str) -> None:
         except OSError as e:
             _err(f"warning: could not restore the previous certificate: {e}")
         raise
-    print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()} (mode: {cfg.mode.value})")
+    print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()}")
 
 
 def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
@@ -268,6 +271,8 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     else:
         print("cert:      not pinned; run setup")
     print(f"keychain:  {'password stored' if keychain.has_password(cfg.username) else 'no password stored; run setup'}")
+    for line in build.status_tail(cfg):
+        print(line)
     if args.check:
         return _check(replace(cfg, mode=Mode.READ_ONLY))
     return 0
@@ -285,9 +290,7 @@ def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
         log.warning("%s", problem)
         build.make_server(None, None, problem).run("stdio")
         return 0
-    server = build.make_server(cfg, pem, None)
-    log.info("starting")
-    server.run("stdio")
+    build.make_server(cfg, pem, None).run("stdio")
     return 0
 
 
@@ -296,7 +299,7 @@ def main(argv: list[str] | None = None, build: Build = READ_ONLY) -> int:
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run the MCP server on stdio (what Claude launches)").set_defaults(func=cmd_serve)
-    sub.add_parser("setup", help="interactive: pin Bridge's cert, store the password").set_defaults(func=cmd_setup)
+    sub.add_parser("setup", help=build.setup_help).set_defaults(func=cmd_setup)
     sub.add_parser(
         "repin", help="interactive: pin Bridge's certificate again after Bridge regenerated it"
     ).set_defaults(func=cmd_repin)

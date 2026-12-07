@@ -442,3 +442,44 @@ def test_error_before_any_write_is_raised(bridge, triage):
     gid = bridge.add("x")
     with pytest.raises(MailError, match="does not exist"):
         mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Nope")
+
+
+def test_crafted_subject_does_not_break_search_or_the_audit_log(bridge, triage):
+    """A lone surrogate from a crafted encoded-word: search works, every write is audited and reported."""
+    mailer, _ = triage
+    gids = [
+        bridge.add("Normal one"),
+        bridge.add("=?unicode_escape?Q?Invoice_=5Cud800?=", sender="Mallory <m@evil.test>"),
+        bridge.add("Normal two"),
+    ]
+    found = mailer.search_messages()
+    assert found["returned"] == 3
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    res = mailer.mark_read(refs)
+    assert [r["outcome"] for r in res["results"]] == ["changed"] * 3
+    assert not any("audit_error" in r for r in res["results"])
+    assert len(audit_lines(mailer)) == 3
+
+
+def test_any_audit_failure_is_reported_not_lost(bridge, triage, monkeypatch):
+    mailer, _ = triage
+    gids = [bridge.add("a"), bridge.add("b")]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+
+    def boom(entry):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr(mailer.audit, "write", boom)
+    res = mailer.mark_read(refs)
+    assert [r["outcome"] for r in res["results"]] == ["changed", "changed"]
+    assert all(r["audit_error"].endswith("UnicodeEncodeError") for r in res["results"])
+
+
+def test_write_session_needs_triage_mode(bridge):
+    from proton_bridge_mcp.config import Mode
+    from proton_bridge_mcp_triage.client import WriteSession
+
+    from .conftest import make_cfg, password
+
+    with pytest.raises(MailError, match="triage mode"):
+        WriteSession(make_cfg(bridge, Mode.READ_ONLY), bridge.cert_pem.decode(), password)

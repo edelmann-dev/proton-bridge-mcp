@@ -49,34 +49,32 @@ READ_UID_SUBCOMMANDS = frozenset({"SEARCH", "FETCH"})
 ALLOWED_METHODS = frozenset(
     {
         "capability",
-        "list",
         "login",
         "logout",
         "noop",
-        "open",  # called by IMAP4.__init__ to connect
+        "open",  # called by IMAP4.__init__ to connect; overridden below to refuse reconnecting
         "print_log",
         "read",
         "readline",
         "response",
         "send",  # overridden below: only data produced by _command
         "shutdown",
-        "socket",
         "starttls",
-        "status",
     }
 )
 
 MAX_LITERAL_BYTES = 4096
 
-_UIDSET_RE = re.compile(r"^[1-9][0-9]*(,[1-9][0-9]*)*$")
+_UIDSET_RE = re.compile(r"[1-9][0-9]*(,[1-9][0-9]*)*")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONTROL_BYTES_RE = re.compile(rb"[\x00-\x1f\x7f]")
-_QUOTED_RE = re.compile(r'^"(?:[^"\\\x00-\x1f\x7f]|\\["\\])*"$')
-_ATOM_RE = re.compile(r"^[!#$&'+-\[^-z|}~]+$")  # atom chars: no ( ) { space CTL % * " \ ]
-_DATE_RE = re.compile(r"^(?:[1-9]|[0-3][0-9])-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{4}$")
-_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+# Every pattern below is used with fullmatch().
+QUOTED_RE = re.compile(r'"(?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\["\\])*"')  # printable 7-bit ASCII
+_ATOM_RE = re.compile(r"[!#$&'+-\[^-z|}~]+")  # atom chars: no ( ) { space CTL % * " \ ]
+_DATE_RE = re.compile(r"(?:[1-9]|[0-3][0-9])-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-[0-9]{4}")
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9-]+")
 _STATUS_ITEMS_RE = re.compile(
-    r"^\((?:MESSAGES|UNSEEN|UIDNEXT|UIDVALIDITY|RECENT)(?: (?:MESSAGES|UNSEEN|UIDNEXT|UIDVALIDITY|RECENT))*\)$",
+    r"\((?:MESSAGES|UNSEEN|UIDNEXT|UIDVALIDITY|RECENT)(?: (?:MESSAGES|UNSEEN|UIDNEXT|UIDVALIDITY|RECENT))*\)",
     re.IGNORECASE,
 )
 
@@ -87,7 +85,7 @@ _SECTION = rf"(?:{_SECTION_TEXT}|[1-9][0-9]*(?:\.[1-9][0-9]*)*(?:\.(?:{_SECTION_
 _PEEK = rf"BODY\.PEEK\[{_SECTION}\](?:<[0-9]+(?:\.[1-9][0-9]*)?>)?"
 _SIMPLE_ITEM = r"(?:UID|FLAGS|RFC822\.SIZE|INTERNALDATE|ENVELOPE|BODYSTRUCTURE)"
 _ITEM = rf"(?:{_SIMPLE_ITEM}|{_PEEK})"
-_FETCH_ITEMS_RE = re.compile(rf"^\({_ITEM}(?: {_ITEM})*\)$", re.IGNORECASE)
+_FETCH_ITEMS_RE = re.compile(rf"\({_ITEM}(?: {_ITEM})*\)", re.IGNORECASE)
 
 # UID SEARCH keys and what follows each: "s" a string, "d" a date, "h" a header name then a string.
 _SEARCH_KEYS: dict[str, str] = {
@@ -108,13 +106,13 @@ _SEARCH_KEYS: dict[str, str] = {
 
 
 def parse_uidset(uidset: str) -> set[int]:
-    if not _UIDSET_RE.match(uidset):
+    if not _UIDSET_RE.fullmatch(uidset):
         raise CommandRefused(f"UID set {uidset!r} must be an explicit comma-separated list of UIDs")
     return {int(u) for u in uidset.split(",")}
 
 
 def check_fetch_items(items: str) -> None:
-    if not _FETCH_ITEMS_RE.match(items):
+    if not _FETCH_ITEMS_RE.fullmatch(items):
         raise CommandRefused(
             f"FETCH items {items!r} are not allowed: only a parenthesized list of BODY.PEEK[...], UID, FLAGS, "
             "RFC822.SIZE, INTERNALDATE, ENVELOPE and BODYSTRUCTURE (anything else could mark messages as read)"
@@ -146,9 +144,9 @@ def check_search(criteria: tuple[str, ...], has_literal: bool) -> None:
                 raise CommandRefused(f"UID SEARCH {key} is missing an argument")
             arg = toks[i]
             ok = (
-                (kind == "s" and bool(_QUOTED_RE.match(arg)))
-                or (kind == "d" and bool(_DATE_RE.match(arg)))
-                or (kind == "h" and bool(_HEADER_NAME_RE.match(arg)))
+                (kind == "s" and bool(QUOTED_RE.fullmatch(arg)))
+                or (kind == "d" and bool(_DATE_RE.fullmatch(arg)))
+                or (kind == "h" and bool(_HEADER_NAME_RE.fullmatch(arg)))
             )
             if not ok:
                 raise CommandRefused(f"UID SEARCH {key} has an invalid argument")
@@ -186,8 +184,6 @@ class GuardedIMAP4(imaplib.IMAP4):
     def _check_args(self, name: str, args: tuple[Any, ...]) -> None:
         """Checks that apply to every command, in every build."""
         for n, arg in enumerate(args, 1):
-            if arg is None:  # imaplib skips None arguments
-                continue
             if isinstance(arg, str):
                 bad = _CONTROL_RE.search(arg) is not None
             elif isinstance(arg, bytes):  # Python 3.14 quotes LOGIN arguments into bytes
@@ -204,12 +200,14 @@ class GuardedIMAP4(imaplib.IMAP4):
                 raise CommandRefused("an IMAP literal must be bytes")
             if len(literal) > MAX_LITERAL_BYTES:
                 raise CommandRefused(f"search text is longer than {MAX_LITERAL_BYTES} bytes")
+            if any(c in literal for c in b"\x00\r\n"):
+                raise CommandRefused("search text contains control characters")
 
     def _check(self, name: str, args: tuple[Any, ...]) -> None:
         if name not in READ_ONLY_COMMANDS:
             raise CommandRefused(f"IMAP command {name} is not allowed")
         if name in ZERO_ARG_COMMANDS:
-            if any(a is not None for a in args):
+            if args:
                 raise CommandRefused(f"{name} takes no arguments")
             return
         if name == "LOGIN":
@@ -217,24 +215,29 @@ class GuardedIMAP4(imaplib.IMAP4):
                 raise CommandRefused("LOGIN before STARTTLS is not allowed")
             if len(args) != 2:
                 raise CommandRefused("LOGIN takes a user name and a password")
-            user = args[0].decode("ascii", "replace") if isinstance(args[0], bytes) else str(args[0])
-            if not (_ATOM_RE.match(user) or _QUOTED_RE.match(user)):
+            try:  # Python 3.12/early 3.13 pass str; later versions quote into bytes
+                user, password = (a.decode("ascii") if isinstance(a, bytes) else a for a in args)
+            except UnicodeDecodeError:
+                raise CommandRefused("LOGIN arguments must be ASCII") from None
+            if not (_ATOM_RE.fullmatch(user) or QUOTED_RE.fullmatch(user)):
                 raise CommandRefused("the Bridge user name must be an IMAP atom or quoted string")
+            if not QUOTED_RE.fullmatch(password):  # imaplib always quotes the password
+                raise CommandRefused("the LOGIN password must be a quoted string of printable ASCII")
             return
         if name == "LIST":
             if args != ('""', '"*"'):
                 raise CommandRefused('LIST is only allowed as LIST "" "*"')
             return
         if name == "EXAMINE":
-            if len(args) != 1 or not isinstance(args[0], str) or not _QUOTED_RE.match(args[0]):
+            if len(args) != 1 or not isinstance(args[0], str) or not QUOTED_RE.fullmatch(args[0]):
                 raise CommandRefused("EXAMINE takes exactly one quoted mailbox name")
             return
         if name == "STATUS":
             if (
                 len(args) != 2
                 or not isinstance(args[0], str)
-                or not _QUOTED_RE.match(args[0])
-                or not _STATUS_ITEMS_RE.match(str(args[1]))
+                or not QUOTED_RE.fullmatch(args[0])
+                or not _STATUS_ITEMS_RE.fullmatch(str(args[1]))
             ):
                 raise CommandRefused("STATUS takes a quoted mailbox name and a list of counters")
             return
@@ -274,6 +277,11 @@ class GuardedIMAP4(imaplib.IMAP4):
             return super()._command(name, *args)  # type: ignore[misc, no-any-return]  # private imaplib API
         finally:
             self._sending = False
+
+    def open(self, host: str = "", port: int = 143, timeout: float | None = None) -> None:
+        if getattr(self, "sock", None) is not None:
+            raise CommandRefused("reconnecting an open session is not allowed")
+        super().open(host, port, timeout)
 
     def send(self, data: Buffer) -> None:
         if not self._sending:

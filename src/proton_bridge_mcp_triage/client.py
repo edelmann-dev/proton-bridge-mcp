@@ -6,7 +6,8 @@ import re
 from typing import Any
 
 from proton_bridge_mcp.bridge import Folder
-from proton_bridge_mcp.client import MailError, Session
+from proton_bridge_mcp.client import MailError, PasswordProvider, Session
+from proton_bridge_mcp.config import Config, Mode
 from proton_bridge_mcp.imap_text import quote
 
 from .guard import TriageIMAP4
@@ -19,6 +20,11 @@ class WriteSession(Session):
     """A session whose guard also allows triage's narrowly scoped writes (the guard checks every one)."""
 
     guard_class = TriageIMAP4
+
+    def __init__(self, cfg: Config, pem: str, password_provider: PasswordProvider, *, timeout: float = 30.0) -> None:
+        if cfg.mode is not Mode.TRIAGE:
+            raise MailError("write sessions need triage mode, set in the local config by the user")
+        super().__init__(cfg, pem, password_provider, timeout=timeout)
 
     @property
     def conn(self) -> TriageIMAP4:
