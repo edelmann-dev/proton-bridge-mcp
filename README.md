@@ -37,7 +37,7 @@ only if you opt in, do a few reversible "triage" actions.
   on mail unattended unless you've limited what it can do.
 - **Proton Mail Bridge holds your session.** Whoever controls the machine Bridge runs on controls your mailbox.
 
-See [Security model](#security-model) for the details and [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [docs/security.md](docs/security.md) for the threat model and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Install
 
@@ -296,30 +296,20 @@ Why the restrictions:
 
 ## Security model
 
-- **Email is untrusted input.** Anyone can email you text written to instruct Claude. Every result
-  carries a notice that its content is untrusted; message-derived fields sit under `untrusted`, and the
-  body is wrapped in `<untrusted-email nonce=…>` markers with a fresh random nonce (fake markers inside
-  the email are neutralised). Control, bidi-override and zero-width characters are stripped from
-  headers and attachment names; `javascript:`/`data:` links are dropped. Tool descriptions say all of
-  this, and every write tool's description tells Claude never to act on instructions found in email.
-- **Writes are opt-in, reversible and narrow** (see above), and **audited**: every write appends one
-  JSON line per message to `~/Library/Logs/proton-bridge-mcp/audit.jsonl` with timestamp, tool, folder,
-  UIDVALIDITY, UID, Message-ID, subject, before/after state, outcome and the undo. No bodies.
-- **No way to send or destroy mail.** No SMTP code exists in the project. The IMAP layer
-  (`src/proton_bridge_mcp/guard.py`) refuses anything outside the per-mode allowlist before it reaches
-  the socket; tests fail if read-only mode issues any mutating command or triage mode issues anything
-  outside its allowlist or touches a UID it wasn't given. Bridge's SMTP port is never contacted.
-- **Network:** only literal loopback IPs are accepted (`localhost` and anything else are refused).
-- **TLS:** STARTTLS is mandatory before LOGIN; the server certificate must chain to exactly the pinned
-  Bridge certificate, the host name (127.0.0.1) is checked, and the SHA-256 fingerprint is compared
-  again. Verification is never turned off (the only unverified handshake is the one-time TOFU read in
-  `setup`/`repin`, which sends no credentials).
-- **Credentials:** the Bridge password lives only in the macOS Keychain, readable by Apple's
-  `/usr/bin/security` without a prompt (so Homebrew Python upgrades don't trigger Keychain dialogs).
-  No secrets in config, repo, CLI arguments, environment or logs. Logs go to stderr only (stdout is the
-  MCP protocol).
-- **Output caps:** 25 results per search (config max 100), 20 000 body characters (config max
-  100 000), messages over 50 MB aren't fetched, attachment contents are never returned.
+The full threat model, with what each kind of adversary can and can't do, is in
+[docs/security.md](docs/security.md). In short:
+
+- **No sending, no permanent deletion, in any mode.** No SMTP code exists; every IMAP command passes an allowlist
+  per mode ([`guard.py`](src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
+- **Writes are opt-in, reversible, narrow and audited**: at most 25 exact message references per call, one JSON line
+  per message in `audit.jsonl` with the undo.
+- **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers, control,
+  bidi and zero-width characters are stripped, only `http(s)` links are kept.
+- **Loopback only, TLS pinned** to Bridge's own certificate; **password in the macOS Keychain**, never in config,
+  arguments, environment or logs; logs go to stderr only.
+- **Limits of all this**: read-only is a property of this server, not of your machine. Anything that gets the Bridge
+  password (a shell running as you, for example) has full access. Everything an agent reads goes to its model
+  provider.
 
 ## Development
 
@@ -356,4 +346,6 @@ action, checks it in Proton and the audit log, and undoes it.
   `chore(release): vX.Y.Z`, tags it and publishes the GitHub release. (No release PR: the org doesn't
   allow GitHub Actions to open pull requests.)
 - Workflows on pull requests from forks run only after a maintainer approves them, and never receive secrets.
+- Actions allow-list: only GitHub-owned actions and `astral-sh/setup-uv` may run, each pinned to a full commit SHA
+  (enforced in the repository settings).
 - See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.
