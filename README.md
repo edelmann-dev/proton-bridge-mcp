@@ -43,7 +43,8 @@ See [Security model](#security-model) for the details and [SECURITY.md](SECURITY
 
 > **Same name, different software.** Unrelated projects also call themselves `proton-bridge-mcp` (on PyPI, npm and
 > GitHub), and some of them can send mail. This project is not on PyPI or npm. Install it only through the channels
-> below (this repository's Homebrew tap and its GitHub releases).
+> below: this repository's Homebrew tap, its GitHub releases, or `uv tool install` from this repository's release
+> tags.
 
 ```sh
 brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp && \

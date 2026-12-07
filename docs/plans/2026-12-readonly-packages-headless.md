@@ -203,15 +203,23 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
 
 ## 6. Release flow (CI/CD)
 
-1. `semantic-release version --print` computes the next version (no release → stop).
-2. Build wheels, runtimes and all packages **with that version**, run the full install-test matrix; nothing is public yet.
-3. Only then: PSR commits, tags and pushes; a **draft** GitHub release gets the unsigned build outputs.
-4. Signing job (environment with reviewer): signs packages, uploads signed assets + checksums + attestations + SBOM;
-   the release is published.
+1. **Pre-flight** (`release.yml`, on push to `main`): python-semantic-release creates the release commit and tag
+   **locally** (`version --no-push --no-vcs-release`); from exactly that commit, build everything and run the full
+   install-test matrix. Failure → nothing is pushed, nothing is public.
+2. Push the release commit and tag; create a **draft** GitHub release.
+3. **Release build** (`package.yml`, started from `release.yml` with `gh workflow run package.yml --ref vX.Y.Z`;
+   `workflow_dispatch` is allowed with `GITHUB_TOKEN`, a tag push is not): checks out the tag, rebuilds, re-runs the
+   install tests, creates build provenance attestations and SBOMs, and uploads the unsigned packages to the draft
+   release. Because this run's commit **is** the tag commit, the tested artifacts, the attestations' source commit and
+   the tag always name the same tree.
+4. **Signing** (`package.yml`, environment with reviewer): downloads the unsigned packages **from the draft release**
+   (never rebuilds), verifies them against the checksums the release build recorded, signs, uploads signed packages +
+   checksums, publishes the release.
 5. The maintainer dispatches the packages-repo publisher.
-- Everything in `release.yml` (tags pushed with `GITHUB_TOKEN` start no workflows); `workflow_dispatch` with a tag
-  input (validated, via `env:`) re-runs steps 4–5 idempotently; artifacts only from the same run; no caches in release
-  jobs; never `pull_request_target`.
+- A failed signing or publish is retried with `workflow_dispatch` on `package.yml` with the tag (validated, passed via
+  `env:`): it re-runs steps 4–5 only, taking its input from the draft release; "artifacts only from the same run"
+  applies to workflow artifacts passed between jobs of one run, never to release assets; no caches in release jobs;
+  never `pull_request_target`.
 - Rulesets: as set in P0 (no PR requirement on `main`, because `GITHUB_TOKEN` can't be a bypass actor). Requiring PRs
   later means a deploy key or own GitHub App as bypass actor plus a loop guard.
 - Runtime updates: a weekly job compares the pinned python-build-standalone release and its component versions
@@ -248,8 +256,9 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
   `CollectMode=inactive-or-failed`, full sandboxing); client: `socat STDIO UNIX-CONNECT:/run/proton-mail-ro.sock`.
   Membership of `mailreaders` = full mailbox read: stated plainly.
 - **nftables** example: own `inet` table and own oneshot unit loaded before Bridge (never `flush ruleset`),
-  `output` hook, `meta skuid` with static users, `reject` (not drop): SMTP 1025 closed to everyone except Bridge, IMAP
-  1143 only for the reader/automation users. Defense in depth (no password, no login anyway).
+  `output` hook, `meta skuid` with static users, `reject` (not drop), **ports taken from Bridge's `info`** (Bridge may
+  pick others than the defaults) and verified after loading: SMTP closed to everyone except Bridge, IMAP
+  only for the reader/automation users. Defense in depth (no password, no login anyway).
 - **Monitoring**: a real read-only login check (Bridge can run with zero logged-in accounts, logged only at info level
   in its own files).
 
