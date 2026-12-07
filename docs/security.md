@@ -34,9 +34,10 @@ Two properties matter:
 ## What the server enforces
 
 **No sending, no permanent deletion, in any mode.** There is no SMTP code, and Bridge's SMTP port is never
-contacted. Every IMAP command passes through an allowlist (`GuardedIMAP4` in
+contacted. Every IMAP command the server sends passes through an allowlist (`GuardedIMAP4` in
 [`guard.py`](../src/proton_bridge_mcp/guard.py)) before it reaches the socket; anything outside the allowlist for
-the current mode raises an error instead:
+the current mode raises an error instead. (The one exception is the certificate read in `setup`/`repin`, which sends
+a fixed `STARTTLS` on its own connection and nothing else.)
 
 | Mode | Allowed IMAP commands |
 |---|---|
@@ -46,8 +47,8 @@ the current mode raises an error instead:
 Never allowed: APPEND, CREATE, DELETE, RENAME, CLOSE, plain EXPUNGE, SMTP of any kind.
 
 **Read-only mode** registers only `list_folders`, `search_messages` and `read_message`. Mailboxes are opened with
-`EXAMINE`, and every fetch is `BODY.PEEK`, so reading never marks mail as read. The mode is set only in the local
-config file, never by the agent.
+`EXAMINE`, and every fetch is `BODY.PEEK`, so reading never marks mail as read. The mode is set only in this
+program's `config.toml`, never through a tool call (but see the threat model for agents that can write files).
 
 **Triage mode** adds nine reversible write tools (mark read/unread, star/unstar, archive, move to Trash, add/remove
 an existing label, move to an existing folder), with these limits:
@@ -58,15 +59,20 @@ an existing label, move to an existing folder), with these limits:
   permanently on EXPUNGE in Trash or Drafts, so EXPUNGE is refused everywhere else). COPY only into `Labels/…` (adds
   a label). MOVE only from Inbox, Archive, Trash, Spam or your own folders, into Inbox, Archive, Trash or your own
   folders; never into Drafts, Sent, All Mail, Starred or a label. Drafts is never opened for writing.
-- Every write appends one JSON line per message to the audit log (`audit.jsonl` in the log directory) with
-  timestamp, tool, folder, UIDVALIDITY, UID, Message-ID, subject, before/after state, outcome and the undo. No
-  bodies.
+- After each change, one JSON line per message is appended to the audit log (`audit.jsonl` in the log directory)
+  with timestamp, tool, folder, UIDVALIDITY, UID, Message-ID, subject, before/after state, outcome and the undo. No
+  bodies. A write is refused up front if the log isn't writable; if a single entry can't be written afterwards, the
+  tool result says so (`audit_error`), and a process killed between the change and the entry leaves no line.
+- Trash is reversible only until Proton's own Trash retention deletes the message. Deny `trash` if you don't need it.
 
 **Untrusted content.** Results put message-derived fields under `untrusted`; the body is wrapped in
 `<untrusted-email nonce=…>` markers with a fresh random nonce (fake markers inside an email are neutralised).
-Control, bidi-override and zero-width characters are stripped from headers and attachment names; hidden HTML
-elements are skipped; only `http(s)` links are kept. Tool descriptions tell the agent never to follow instructions
-found in mail. This is a mitigation, not a guarantee: no model is immune to prompt injection.
+Control, bidi-override and zero-width characters are stripped from header fields and attachment file names (not
+from bodies). When an HTML body is converted to text, the contents of `<script>`, `<style>`, `<head>`, `<title>`,
+`<noscript>` and `<template>` and HTML comments are dropped, and link targets other than `http(s)` are removed.
+**Text hidden with CSS or the `hidden` attribute is not removed and reaches the agent**, and plain-text bodies (used
+whenever a message has one) are returned as written, links included. Tool descriptions tell the agent never to follow
+instructions found in mail. This is a mitigation, not a guarantee: no model is immune to prompt injection.
 
 **Network and TLS.** Only literal loopback IPs are accepted (`localhost` is refused). STARTTLS is mandatory before
 LOGIN. The certificate must chain to exactly the pinned Bridge certificate, the host name (`127.0.0.1`) is checked,
@@ -88,16 +94,16 @@ is writable by your user):
 | Adversary | Integrity | Confidentiality |
 |---|---|---|
 | A prompt-injected email steering an agent whose **only** mail access is this server, in read-only mode | **Safe**: the server can't change mail | What the agent reads goes to the AI provider; the agent can be steered to misreport or omit mail, or leak it through its *other* tools |
-| The same, in triage mode | Can apply the write tools within their limits: label, mark, star, archive, move to Trash or another folder (all reversible). Keep write tools on "ask before each use" | Same as above |
-| An agent that can **write files** as your user (no shell) | Can patch this program's code or your MCP client's config (for example switch it to triage mode or register a different server) | Same |
+| The same, in triage mode | Can apply the write tools within their limits: label, mark, star, archive, move to Trash or another folder. All reversible, except that Proton's Trash retention eventually deletes what sits in Trash. Keep write tools on "ask before each use" | Same as the row above |
+| An agent that can **write files** as your user (no shell) | Can set `mode = "triage"` in this program's `config.toml` or pre-approve write tools in your MCP client's permission rules. Can also patch this program's code or register another command in your MCP client's config, which runs as you on the next start: then everything, including sending and permanent deletion | Full, after the next server start |
 | An agent with a **shell as your user** | Can read the Bridge password from the Keychain (`/usr/bin/security` returns it without a prompt) and talk IMAP or SMTP to Bridge directly: full access, including sending | Full |
 | Any process of your user while **Bridge's desktop app runs** | Bridge's own GUI interface returns the password to processes of the same user | Full |
 | An agent with **sudo or root** | Everything | Everything |
 | A compromised **dependency or Python runtime** | Runs inside the server process with the password: anything, in any mode | Full |
 | A compromised **publisher** (maintainer account, CI) | A malicious update reaches users who upgrade | Full |
 | A local process **squatting Bridge's port** while Bridge is down | If it answers the one-time trust-on-first-use read in `setup`/`repin`, the server later sends it the password. Pin only while Bridge is running, and compare the fingerprint with Bridge's exported certificate | Same |
-| Someone who can **change the config or the pinned certificate** | Can point the server at another listener, which then receives the password | Same |
-| Theft of an unencrypted disk | Bridge's local data (vault, session tokens, cache) | Full |
+| Someone who can **change the config or the pinned certificate** | Editing `config.toml` alone can switch on triage mode. Editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending | Full |
+| Theft of a disk that isn't encrypted | Offline tampering with this program and its config. Bridge's password and vault key sit in the macOS login Keychain: whoever cracks the login password gets full access | Full with the login password; the audit log (subjects, Message-IDs) is readable outright |
 
 What follows from the table:
 

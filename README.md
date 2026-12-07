@@ -299,12 +299,13 @@ Why the restrictions:
 The full threat model, with what each kind of adversary can and can't do, is in
 [docs/security.md](docs/security.md). In short:
 
-- **No sending, no permanent deletion, in any mode.** No SMTP code exists; every IMAP command passes an allowlist
-  per mode ([`guard.py`](src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
+- **No sending, no permanent deletion, in any mode.** No SMTP code exists; every IMAP command the server sends passes
+  an allowlist per mode ([`guard.py`](src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
 - **Writes are opt-in, reversible, narrow and audited**: at most 25 exact message references per call, one JSON line
-  per message in `audit.jsonl` with the undo.
-- **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers, control,
-  bidi and zero-width characters are stripped, only `http(s)` links are kept.
+  per message in `audit.jsonl` with the undo. (Trash is reversible until Proton's Trash retention deletes it.)
+- **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers; control,
+  bidi and zero-width characters are stripped from headers and attachment names. Text hidden in HTML with CSS is not
+  removed, and plain-text bodies are returned as written.
 - **Loopback only, TLS pinned** to Bridge's own certificate; **password in the macOS Keychain**, never in config,
   arguments, environment or logs; logs go to stderr only.
 - **Limits of all this**: read-only is a property of this server, not of your machine. Anything that gets the Bridge
