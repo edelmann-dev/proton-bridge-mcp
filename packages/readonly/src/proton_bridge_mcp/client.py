@@ -167,6 +167,7 @@ class Session:
             folders[name] = Folder(
                 name=name, wire=wire, kind=kind, selectable=kind is not Kind.CONTAINER, attributes=attrs
             )
+        self.listed_names = {nfc(name) for name in folders}  # everything LIST showed, before any filtering
         allowed = self._readable_names()
         self.unmatched_readable: list[str] = []  # configured names that match no mailbox (shown by status --check)
         if allowed is not None:  # readable_folders: everything else is invisible, and the guard refuses it

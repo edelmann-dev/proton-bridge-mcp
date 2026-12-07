@@ -76,7 +76,8 @@ program's `config.toml`, never through a tool call (but see the threat model for
 **Limits in the config.** `readable_folders` (both builds) hides every other folder: the server doesn't list it and
 the guard refuses to open it. In the full build, `[triage] tools`, `allowed_labels` and `audit_subjects` narrow the
 write side: only the enabled tools are registered, each tool checks the limits, and the guard allows only the IMAP
-commands those tools need, on the allowed labels only.
+commands those tools need, on the allowed labels only. One exception widens `readable_folders`: in triage mode with
+`add_label` or `remove_label` enabled, the allowed labels are readable too (the tools need to see them).
 
 **Triage mode** adds nine reversible write tools (mark read/unread, star/unstar, archive, move to Trash, add/remove
 an existing label, move to an existing folder), with these limits:

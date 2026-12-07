@@ -451,3 +451,38 @@ def test_status_names_empty_labels_and_unmatched_entries(bridge, tmp_path, monke
     save_config(replace(cfg, triage={"enabled": True, "allowed_labels": []}))
     full_cli.main(["status"])
     assert "labels:    none" in capsys.readouterr().out
+
+
+def test_a_hidden_allowed_label_is_not_reported_as_missing(bridge, tmp_path, monkeypatch, capsys):
+    from proton_bridge_mcp import credentials
+    from proton_bridge_mcp_triage import cli as full_cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    pw = tmp_path / "pw"
+    credentials.write_file(pw, FakeBridge.PASSWORD)
+    save_config(
+        replace(
+            make_cfg(bridge, Mode.TRIAGE),
+            credential_file=str(pw),
+            readable_folders=("INBOX",),
+            triage={"enabled": True, "tools": ["mark_read"], "allowed_labels": ["Work"]},  # no label tool: hidden
+        )
+    )
+    (tmp_path / "bridge-cert.pem").write_bytes(bridge.cert_pem)
+    assert full_cli.main(["status", "--check"]) == 0
+    assert "match no label" not in capsys.readouterr().out
+
+
+def test_batch_accounting_with_an_nfd_folder_name(bridge, tmp_path):
+    """A ref naming the folder in another Unicode form is one message, reported once."""
+    import unicodedata
+
+    from proton_bridge_mcp_triage.tools import _fkey
+
+    assert _fkey(unicodedata.normalize("NFD", "Labels/Ünïcode")) == _fkey("Labels/Ünïcode")
+    gid = bridge.add("x", labels=("Labels/Ünïcode",))
+    mailer, _ = _triage(bridge, tmp_path)
+    ref = _ref(bridge, "Labels/Ünïcode", gid)
+    nfd_ref = MessageRef(folder=unicodedata.normalize("NFD", ref.folder), uidvalidity=ref.uidvalidity, uid=ref.uid)
+    results = mailer.mark_read([nfd_ref, ref])["results"]
+    assert len(results) == 1 and results[0]["outcome"] == "changed"

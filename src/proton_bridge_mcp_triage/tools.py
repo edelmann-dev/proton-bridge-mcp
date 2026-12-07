@@ -694,8 +694,8 @@ def _new_location(
 
 
 def _fkey(folder: str) -> str:
-    """Folder name as Session.folder resolves it (INBOX is case-insensitive)."""
-    return "INBOX" if folder.upper() == "INBOX" else folder
+    """Folder name as Session.folder resolves it (INBOX is case-insensitive; other names compare in NFC)."""
+    return "INBOX" if folder.upper() == "INBOX" else nfc(folder)
 
 
 def _err(e: BaseException) -> str:

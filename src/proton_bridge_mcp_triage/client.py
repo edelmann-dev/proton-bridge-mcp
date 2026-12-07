@@ -40,8 +40,8 @@ class WriteSession(Session):
         super()._load_folders()
         labels = self.settings.allowed_labels
         label_wires = None if labels is None else frozenset(f.wire for f in self.folders() if nfc(f.name) in labels)
-        seen = {nfc(f.name) for f in self.folders()}
-        self.unmatched_labels = [] if labels is None else sorted(n for n in labels if n not in seen)
+        # against everything Bridge listed, not just the readable folders: a hidden label still exists
+        self.unmatched_labels = [] if labels is None else sorted(n for n in labels if n not in self.listed_names)
         self.conn.set_policy(guard_policy(self.settings.tools, label_wires))
 
     @property
