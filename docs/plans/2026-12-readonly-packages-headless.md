@@ -204,22 +204,28 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
 ## 6. Release flow (CI/CD)
 
 1. **Pre-flight** (`release.yml`, on push to `main`): python-semantic-release creates the release commit and tag
-   **locally** (`version --no-push --no-vcs-release`); from exactly that commit, build everything and run the full
-   install-test matrix. Failure → nothing is pushed, nothing is public.
-2. Push the release commit and tag; create a **draft** GitHub release.
-3. **Release build** (`package.yml`, started from `release.yml` with `gh workflow run package.yml --ref vX.Y.Z`;
-   `workflow_dispatch` is allowed with `GITHUB_TOKEN`, a tag push is not): checks out the tag, rebuilds, re-runs the
-   install tests, creates build provenance attestations and SBOMs, and uploads the unsigned packages to the draft
-   release. Because this run's commit **is** the tag commit, the tested artifacts, the attestations' source commit and
-   the tag always name the same tree.
-4. **Signing** (`package.yml`, environment with reviewer): downloads the unsigned packages **from the draft release**
-   (never rebuilds), verifies them against the checksums the release build recorded, signs, uploads signed packages +
-   checksums, publishes the release.
-5. The maintainer dispatches the packages-repo publisher.
-- A failed signing or publish is retried with `workflow_dispatch` on `package.yml` with the tag (validated, passed via
-  `env:`): it re-runs steps 4–5 only, taking its input from the draft release; "artifacts only from the same run"
-  applies to workflow artifacts passed between jobs of one run, never to release assets; no caches in release jobs;
-  never `pull_request_target`.
+   **locally** (`version --no-push --no-vcs-release`) and hands them to the other jobs of the same run as a
+   `git bundle` artifact; the build and install-test matrix (x86_64 + aarch64) runs from exactly that commit.
+   Failure → nothing is pushed, nothing is public.
+2. **Push** with `git push --atomic origin HEAD:main refs/tags/vX.Y.Z` (both or neither, so a moved `main` can never
+   leave an orphan, immutable tag); create a **draft** GitHub release; dispatch the release build with
+   `gh workflow run package.yml --ref vX.Y.Z` (this one job gets `actions: write`; `workflow_dispatch` is allowed with
+   `GITHUB_TOKEN`, a tag push is not).
+3. **Release build** (`package.yml` on the tag ref; asserts `github.ref_type == 'tag'`): rebuilds and re-tests from the
+   tag commit, attests the **unsigned** build outputs, uploads them to the draft release under distinct names
+   (`*.rpm.unsigned`, …, `--clobber` on re-runs).
+4. **Signing** (same workflow, environment with reviewer and `v*` tag policy): downloads the unsigned outputs from the
+   draft release and verifies them with `gh attestation verify` (this repository, `package.yml`, source commit = the
+   tag commit), which works the same on first runs and retries; signs (`rpmsign` changes the RPM's bytes); then
+   **attests the final, signed assets** too, uploads them under their final names plus checksums and SBOMs, removes
+   the `*.unsigned` staging assets, and publishes the release. Users verify exactly what they download.
+5. The maintainer dispatches the packages-repo publisher (a separate repository), which verifies the final assets'
+   attestations.
+- **Recovery** is always a `workflow_dispatch` of `package.yml` **on the tag ref** (never on `main` with a tag input,
+  which the signing environment's tag policy would refuse), with input `sign_only`: `false` re-runs steps 3–4 (e.g.
+  the tag was pushed but the dispatch or build failed), `true` re-runs step 4 only (already-signed assets are
+  detected and skipped). "Artifacts only from the same run" applies to workflow artifacts between jobs of one run;
+  release assets are always verified by attestation. No caches in release jobs; never `pull_request_target`.
 - Rulesets: as set in P0 (no PR requirement on `main`, because `GITHUB_TOKEN` can't be a bypass actor). Requiring PRs
   later means a deploy key or own GitHub App as bypass actor plus a loop guard.
 - Runtime updates: a weekly job compares the pinned python-build-standalone release and its component versions
