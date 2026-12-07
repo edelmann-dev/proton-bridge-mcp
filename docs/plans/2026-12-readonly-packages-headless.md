@@ -1,6 +1,6 @@
 # Plan: read-only build, Linux packages, and headless servers (v4)
 
-Status: **v4, reviewed and decided; not implemented yet** (2026-12-07).
+Status: **v4, reviewed and decided; implementation in progress** (see §10).
 
 History: v1/v2 targeted one specific server; v3 made the plan generic. v3 was reviewed by Gemini 4 Neon, Claude Fable
 5.2 and Claude Opus 5.5 (all xhigh): all three **approve with changes**. v4 folds their findings in; §16 lists them.
@@ -292,7 +292,7 @@ distro updates don't patch the bundled runtime.
 | Phase | Delivers |
 |---|---|
 | P0 ✅ | public repo, P0 docs, settings (done 2026-12-07) |
-| P0b | `docs/security.md` with the §2 threat model; README summary; Actions allow-list |
+| P0b ✅ | `docs/security.md` with the §2 threat model; README summary; Actions allow-list |
 | P1a | read/write separation in place; guard hardening (§3.2) incl. LOGIN; behavioural tests on 3.12–3.14 |
 | P1b | workspace + `proton-bridge-mcp-readonly` dist; `[triage]` config table; isolated entry points; two formulae with git-tag URLs; PSR dry run |
 | P2a | credential sources, managed mode, `pin --from-file`, logging/EOF hygiene |

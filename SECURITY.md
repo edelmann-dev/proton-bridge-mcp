@@ -28,4 +28,4 @@ Out of scope: Proton Mail Bridge and Proton's services (report those to Proton);
 Claude Desktop, …); attacks that need local code execution as the user (or root) or already have the Bridge
 password; and a model choosing to follow instructions inside untrusted email despite the server's markers (bypasses
 of the markers or the sanitization themselves are in scope). See the
-[security model](README.md#security-model) for what this project does and doesn't protect against.
+[security model](docs/security.md) for what this project does and doesn't protect against.
