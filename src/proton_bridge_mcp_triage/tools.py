@@ -310,7 +310,7 @@ class TriageMailer(Mailer):
                         self._record(tool, t, "changed" if changed else "unverified", before, after, undo, **extra)
                     )
 
-        return self._batch(tool, refs, body, "Each result's `undo` names the call that reverts it.")
+        return self._batch(tool, refs, body, "Each result's `undo` says how to revert it.")
 
     def mark_read(self, refs: list[MessageRef]) -> dict[str, Any]:
         return self._set_flag("mark_read", refs, "\\Seen", True, "mark_unread")
@@ -533,7 +533,7 @@ class TriageMailer(Mailer):
                     b.awaiting.pop((t.ref.folder, t.ref.uid))
                     b.results.append(finish(t, lf, copyuid, located, verify_error))
 
-        return self._batch("add_label", refs, body, "Each result's `undo` names the remove_label call that reverts it.")
+        return self._batch("add_label", refs, body, "Each result's `undo` says how to revert it.")
 
     def remove_label(self, refs: list[MessageRef]) -> dict[str, Any]:
         def body(s: WriteSession, b: _Batch) -> None:
@@ -580,7 +580,8 @@ class TriageMailer(Mailer):
                         "if_gone": undo,
                         "if_still_there": (
                             "It may be marked \\Deleted (removal pending): call remove_label on it again to finish "
-                            "the removal. add_label would report it unchanged."
+                            "the removal."
+                            + (" add_label would report it unchanged." if "add_label" in self.settings.tools else "")
                         ),
                     }
                     b.wrote = True
@@ -656,7 +657,7 @@ class TriageMailer(Mailer):
                         )
                     )
 
-        return self._batch("remove_label", refs, body, "Each result's `undo` names the add_label call that reverts it.")
+        return self._batch("remove_label", refs, body, "Each result's `undo` says how to revert it.")
 
 
 _UNDO_BY_HAND = {

@@ -486,3 +486,27 @@ def test_batch_accounting_with_an_nfd_folder_name(bridge, tmp_path):
     nfd_ref = MessageRef(folder=unicodedata.normalize("NFD", ref.folder), uidvalidity=ref.uidvalidity, uid=ref.uid)
     results = mailer.mark_read([nfd_ref, ref])["results"]
     assert len(results) == 1 and results[0]["outcome"] == "changed"
+
+
+def test_a_non_selectable_label_container_does_not_count_as_a_label(bridge, tmp_path, monkeypatch, capsys):
+    from proton_bridge_mcp import credentials
+    from proton_bridge_mcp_triage import cli as full_cli
+
+    from .fakebridge import Mbox
+
+    wire = FakeBridge._wire("Labels/Ghost")
+    with bridge.lock:
+        bridge.mailboxes[wire] = Mbox(name=wire, attrs=("\\Noselect", "\\HasChildren"), uidvalidity=4343)
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    pw = tmp_path / "pw"
+    credentials.write_file(pw, FakeBridge.PASSWORD)
+    save_config(
+        replace(
+            make_cfg(bridge, Mode.TRIAGE),
+            credential_file=str(pw),
+            triage={"enabled": True, "tools": ["add_label"], "allowed_labels": ["Ghost", "Work"]},
+        )
+    )
+    (tmp_path / "bridge-cert.pem").write_bytes(bridge.cert_pem)
+    assert full_cli.main(["status", "--check"]) == 0
+    assert "allowed_labels entries that match no label: Labels/Ghost" in capsys.readouterr().out
