@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.2.0 (2026-12-07)
+
+### Features
+
+- Ship the read-only server as its own package, proton-bridge-mcp-readonly
+  ([#15](https://github.com/edelmann-dev/proton-bridge-mcp/pull/15),
+  [`c590896`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/c59089690dee9a72bb407eeb924e89fefc46101e))
+
+
 ## v0.1.3 (2026-12-07)
 
 ### Bug Fixes
