@@ -176,6 +176,30 @@ of it and, in read-only mode, uses only its classes. The mode of the full build 
 (`setup` or `proton-bridge-mcp mode …`), never by Claude. Restart Claude Desktop / start a new Claude Code session
 after changing it.
 
+### Limits for unattended use
+
+Narrow what the server can touch, independently of what Claude is told:
+
+```toml
+# top level, both builds: the only folders the server can see and read (INBOX is case-insensitive)
+readable_folders = ["INBOX", "Labels/Claude: Action", "Labels/Claude: Read"]
+
+[triage]                                           # full build only
+enabled = true
+tools = ["add_label", "remove_label"]              # only these write tools exist (default: all nine)
+allowed_labels = ["Claude: Action", "Claude: Read"] # add_label/remove_label only for these (default: any label)
+audit_subjects = false                             # keep subjects out of the audit log (default: true)
+```
+
+Disabled tools aren't registered, and every limit is enforced in the tool logic and again by the IMAP guard, which
+allows only the commands the enabled tools need, only on the allowed labels and readable folders (`audit_subjects`
+only affects the log). In triage mode with a label tool enabled, the allowed labels are readable even if
+`readable_folders` doesn't list them. With the example above, an agent can read the Inbox and the two triage labels
+and add or remove those two labels, and nothing else: no archiving, moving, marking or other labels, whatever it is
+told. A limit with a typo makes the server explain the error instead of serving; `status` shows the active limits,
+and `status --check` names `readable_folders` entries that match no folder. Restart the MCP client after changing
+the config.
+
 ## Tools
 
 | Tool | What it does | Annotations |

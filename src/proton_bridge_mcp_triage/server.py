@@ -14,7 +14,7 @@ from proton_bridge_mcp.server import run_tool
 from proton_bridge_mcp.tools import Mailer, MessageRef
 
 from .rules import WRITE_CAP
-from .settings import Mode
+from .settings import WRITE_TOOLS, Mode
 from .tools import TriageMailer
 
 WRITE_WARNING = (
@@ -36,8 +36,11 @@ def _write(*, destructive: bool = False, idempotent: bool = True) -> ToolAnnotat
     )
 
 
-def build_server(mailer_factory: Callable[[], Mailer], mode: Mode) -> MCPServer:
-    """Build the server. Triage tools exist only when ``mode`` is triage (with a TriageMailer factory)."""
+def build_server(
+    mailer_factory: Callable[[], Mailer], mode: Mode, tools: frozenset[str] = frozenset(WRITE_TOOLS)
+) -> MCPServer:
+    """Build the server. Triage tools exist only when ``mode`` is triage (with a TriageMailer factory), and only
+    the ``tools`` the config enables ([triage] tools)."""
     mcp = build_read_server(mailer_factory, name="proton-bridge-mcp")
     if mode is not Mode.TRIAGE:
         return mcp
@@ -127,4 +130,7 @@ def build_server(mailer_factory: Callable[[], Mailer], mode: Mode) -> MCPServer:
     async def remove_label(refs: Refs) -> dict[str, Any]:
         return await run_tool(lambda: triage().remove_label(refs))
 
+    for name in WRITE_TOOLS:
+        if name not in tools:
+            mcp.remove_tool(name)  # not enabled: the client never sees it
     return mcp

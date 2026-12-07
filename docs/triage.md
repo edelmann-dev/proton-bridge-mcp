@@ -46,8 +46,8 @@ are what a malicious email would want, because they hide mail. So:
 | Tool | Setting | Why |
 |---|---|---|
 | `list_folders`, `search_messages`, `read_message` | Always allow | read-only |
-| `add_label` | Always allow (or Needs approval, if you prefer) | only adds a highlight; note it can apply any existing label, not just the two triage labels (the skill uses only those) |
-| `remove_label` | Needs approval | it isn't limited to the two triage labels, so it could strip your own labels or un-highlight something |
+| `add_label` | Always allow (or Needs approval, if you prefer) | only adds a highlight; limit it to the two triage labels with `allowed_labels` (below), or it can apply any existing label |
+| `remove_label` | Needs approval | it can un-highlight something; without `allowed_labels` (below) it could also strip your own labels |
 | `flag`, `unflag` | Needs approval | your stars stay yours |
 | `mark_read`, `mark_unread` | Needs approval | read state is your signal |
 | `archive`, `move_to_folder` | Needs approval | makes mail leave the Inbox |
@@ -85,6 +85,21 @@ prompt even in auto mode.
 The server must be the full build (`proton-bridge-mcp`, not `proton-bridge-mcp-readonly`) in triage mode for the
 label tools to exist: `proton-bridge-mcp mode triage`, then
 restart Claude Desktop or start a new Claude Code session.
+
+## Server-side limits
+
+Permissions live in the client; these live in the server's own config and hold whatever the client allows. For
+the queue above, enable only the label tools and only the two labels:
+
+```toml
+[triage]
+enabled = true
+tools = ["add_label", "remove_label"]   # remove_label is the undo; drop it to make undoing manual
+allowed_labels = ["Claude: Action", "Claude: Read"]
+```
+
+Archiving then needs a change to the config, not just a "yes" in a chat. Add `readable_folders` (see the README)
+to keep the server out of folders the triage doesn't need.
 
 ## The `/mail-triage` skill (Claude Code)
 

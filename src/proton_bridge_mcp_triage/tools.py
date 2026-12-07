@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from proton_bridge_mcp.bridge import LABELS_PREFIX, Folder, Kind
+from proton_bridge_mcp.bridge import Folder, Kind
 from proton_bridge_mcp.client import MailError, PasswordProvider
-from proton_bridge_mcp.config import Config
+from proton_bridge_mcp.config import Config, nfc
 from proton_bridge_mcp.content import parse_headers
 from proton_bridge_mcp.guard import CommandRefused
 from proton_bridge_mcp.tools import Mailer, MessageRef, _flags_state, _ref
@@ -20,7 +20,7 @@ from proton_bridge_mcp.tools import Mailer, MessageRef, _flags_state, _ref
 from .audit import AuditLog
 from .client import WriteSession
 from .rules import MOVE_SOURCES, MOVE_TO_FOLDER_TARGETS, NOT_WRITABLE, WRITE_CAP
-from .settings import Mode, mode_of
+from .settings import Mode, TriageSettings, label_folder, settings_of
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,14 @@ class TriageMailer(Mailer):
         self.audit = audit or AuditLog()
         self._write_lock = _WRITE_LOCK
 
+    @property
+    def settings(self) -> TriageSettings:
+        return settings_of(self.cfg)
+
+    def _undo(self, call: dict[str, Any], manual: str) -> Any:
+        """The exact undo call if that tool is enabled, else what to do by hand."""
+        return call if call["tool"] in self.settings.tools else manual
+
     def session(self) -> WriteSession:
         return self._write_factory()
 
@@ -75,9 +83,12 @@ class TriageMailer(Mailer):
     # session; the in-flight message is reported "unverified" with recovery guidance, messages already
     # moved/copied are reported from their COPYUID, and the rest are "not attempted".
 
-    def _require_triage(self, refs: list[MessageRef]) -> None:
-        if mode_of(self.cfg) is not Mode.TRIAGE:
+    def _require_triage(self, tool: str, refs: list[MessageRef]) -> None:
+        settings = self.settings
+        if settings.mode is not Mode.TRIAGE:
             raise MailError("write tools need triage mode, set in the local config by the user")
+        if tool not in settings.tools:
+            raise MailError(f"{tool} is not enabled ([triage] tools in the local config)")
         if not 1 <= len(refs) <= WRITE_CAP:
             raise MailError(f"pass between 1 and {WRITE_CAP} message refs per call")
         try:
@@ -88,7 +99,7 @@ class TriageMailer(Mailer):
     def _batch(
         self, tool: str, refs: list[MessageRef], body: Callable[[WriteSession, _Batch], None], how_to_undo: str
     ) -> dict[str, Any]:
-        self._require_triage(refs)
+        self._require_triage(tool, refs)
         b = _Batch()
         with self._write_lock:
             try:
@@ -189,7 +200,7 @@ class TriageMailer(Mailer):
                     "uidvalidity": t.ref.uidvalidity,
                     "uid": t.ref.uid,
                     "message_id": t.message_id,
-                    "subject": t.subject,
+                    **({"subject": t.subject} if self.settings.audit_subjects else {}),
                     "outcome": outcome,
                     "before": before,
                     "after": after,
@@ -264,11 +275,13 @@ class TriageMailer(Mailer):
                                 undo_ref = _ref(all_mail.name, found_all[0], found_all[1][0])
                         if s.open(folder, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {folder.name} changed during the call")
-                    undo: Any = (
-                        {"tool": undo_tool, "refs": [undo_ref]}
-                        if undo_ref
-                        else f"Call {undo_tool} with a ref to this message from its folder."
-                    )
+                    undo: Any
+                    if undo_tool not in self.settings.tools:
+                        undo = f"Undo it in Proton Mail ({_UNDO_BY_HAND[undo_tool]})."
+                    elif undo_ref:
+                        undo = {"tool": undo_tool, "refs": [undo_ref]}
+                    else:
+                        undo = f"Call {undo_tool} with a ref to this message from its folder."
                     b.wrote = True
                     b.inflight = self._inflight(tool, t, before, undo)
                     try:
@@ -297,7 +310,7 @@ class TriageMailer(Mailer):
                         self._record(tool, t, "changed" if changed else "unverified", before, after, undo, **extra)
                     )
 
-        return self._batch(tool, refs, body, "Each result's `undo` names the call that reverts it.")
+        return self._batch(tool, refs, body, "Each result's `undo` says how to revert it.")
 
     def mark_read(self, refs: list[MessageRef]) -> dict[str, Any]:
         return self._set_flag("mark_read", refs, "\\Seen", True, "mark_unread")
@@ -333,11 +346,10 @@ class TriageMailer(Mailer):
             if new_uid is None or target_uv is None:
                 undo: Any = f"Find the message in {target.name} and move it back to {source.name}."
             elif source.kind in MOVE_TO_FOLDER_TARGETS:
-                undo = {
-                    "tool": "move_to_folder",
-                    "refs": [_ref(target.name, target_uv, new_uid)],
-                    "target": source.name,
-                }
+                undo = self._undo(
+                    {"tool": "move_to_folder", "refs": [_ref(target.name, target_uv, new_uid)], "target": source.name},
+                    f"Move the message from {target.name} back to {source.name} in Proton Mail.",
+                )
             else:
                 undo = f"Move the message from {target.name} back to {source.name} in Proton Mail."
             ok = new_uid is not None and located is not None and verify_error is None
@@ -428,7 +440,11 @@ class TriageMailer(Mailer):
     # -- labels -----------------------------------------------------------
 
     def add_label(self, refs: list[MessageRef], label: str) -> dict[str, Any]:
-        name = label if label.startswith(LABELS_PREFIX) else f"{LABELS_PREFIX}{label}"
+        name = label_folder(label)
+        self._require_triage("add_label", refs)
+        allowed = self.settings.allowed_labels
+        if allowed is not None and name not in allowed:  # refused before connecting
+            raise MailError(f"label {name!r} is not in allowed_labels ([triage] in the local config)")
 
         def finish(
             t: _Target,
@@ -442,11 +458,8 @@ class TriageMailer(Mailer):
             # True: seen in the label folder; False: looked and not there; None: couldn't check.
             has_label = None if located is None else bool(located[1])
             after = {"has_label": has_label, "label_ref": label_ref}
-            undo: Any = (
-                {"tool": "remove_label", "refs": [label_ref]}
-                if label_ref
-                else f"Remove label {lf.label_name!r} from the message in Proton Mail if it was added."
-            )
+            by_hand = f"Remove label {lf.label_name!r} from the message in Proton Mail if it was added."
+            undo: Any = self._undo({"tool": "remove_label", "refs": [label_ref]}, by_hand) if label_ref else by_hand
             ok = label_ref is not None and located is not None and verify_error is None
             extra: dict[str, Any] = {"label": lf.label_name}
             if verify_error is not None:
@@ -520,7 +533,7 @@ class TriageMailer(Mailer):
                     b.awaiting.pop((t.ref.folder, t.ref.uid))
                     b.results.append(finish(t, lf, copyuid, located, verify_error))
 
-        return self._batch("add_label", refs, body, "Each result's `undo` names the remove_label call that reverts it.")
+        return self._batch("add_label", refs, body, "Each result's `undo` says how to revert it.")
 
     def remove_label(self, refs: list[MessageRef]) -> dict[str, Any]:
         def body(s: WriteSession, b: _Batch) -> None:
@@ -531,19 +544,32 @@ class TriageMailer(Mailer):
                     reason = "remove_label takes refs from the label's own Labels/<name> folder"
                     b.results += [_skip(r, reason) for r in group]
                     continue
+                allowed = self.settings.allowed_labels
+                if allowed is not None and nfc(lf.name) not in allowed:
+                    reason = f"label {lf.label_name!r} is not in allowed_labels ([triage] in the local config)"
+                    b.results += [_skip(r, reason) for r in group]
+                    continue
                 uidvalidity, found, errors = self._verify(s, lf, group)
                 b.results += errors
                 for uid, t in found.items():
                     # Find the message elsewhere first, so the undo can name an exact ref.
-                    undo: Any = f"add_label {lf.label_name!r} with a ref to this message from its folder"
+                    by_hand = f"Add label {lf.label_name!r} to the message again in Proton Mail."
+                    undo: Any = (
+                        f"add_label {lf.label_name!r} with a ref to this message from its folder"
+                        if "add_label" in self.settings.tools
+                        else by_hand
+                    )
                     if all_mail is not None:
                         found_all, _ = self._locate_after(s, all_mail, t)
                         if found_all and found_all[1]:
-                            undo = {
-                                "tool": "add_label",
-                                "refs": [_ref(all_mail.name, found_all[0], found_all[1][0])],
-                                "label": lf.label_name,
-                            }
+                            undo = self._undo(
+                                {
+                                    "tool": "add_label",
+                                    "refs": [_ref(all_mail.name, found_all[0], found_all[1][0])],
+                                    "label": lf.label_name,
+                                },
+                                by_hand,
+                            )
                         if s.open(lf, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {lf.name} changed during the call")
                     had_deleted = "\\deleted" in {f.lower() for f in t.flags}
@@ -554,7 +580,8 @@ class TriageMailer(Mailer):
                         "if_gone": undo,
                         "if_still_there": (
                             "It may be marked \\Deleted (removal pending): call remove_label on it again to finish "
-                            "the removal. add_label would report it unchanged."
+                            "the removal."
+                            + (" add_label would report it unchanged." if "add_label" in self.settings.tools else "")
                         ),
                     }
                     b.wrote = True
@@ -630,7 +657,15 @@ class TriageMailer(Mailer):
                         )
                     )
 
-        return self._batch("remove_label", refs, body, "Each result's `undo` names the add_label call that reverts it.")
+        return self._batch("remove_label", refs, body, "Each result's `undo` says how to revert it.")
+
+
+_UNDO_BY_HAND = {
+    "mark_read": "mark it as read",
+    "mark_unread": "mark it as unread",
+    "flag": "star it",
+    "unflag": "unstar it",
+}
 
 
 @dataclass
@@ -660,8 +695,8 @@ def _new_location(
 
 
 def _fkey(folder: str) -> str:
-    """Folder name as Session.folder resolves it (INBOX is case-insensitive)."""
-    return "INBOX" if folder.upper() == "INBOX" else folder
+    """Folder name as Session.folder resolves it (INBOX is case-insensitive; other names compare in NFC)."""
+    return "INBOX" if folder.upper() == "INBOX" else nfc(folder)
 
 
 def _err(e: BaseException) -> str:

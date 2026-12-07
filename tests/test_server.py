@@ -191,6 +191,7 @@ async def test_full_build_serves_an_explanation_for_a_bad_triage_table(tmp_path)
         assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
         res = await c.call_tool("list_folders", {})
         assert res.is_error and "enabled must be true or false" in res.content[0].text
+        assert "config is invalid" in res.content[0].text and "run `" not in res.content[0].text
 
 
 @pytest.mark.parametrize("mode", [Mode.READ_ONLY, Mode.TRIAGE])

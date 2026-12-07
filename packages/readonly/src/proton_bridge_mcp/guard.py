@@ -172,12 +172,21 @@ class GuardedIMAP4(imaplib.IMAP4):
         self.selected_writable = False
         self.selected_uidvalidity: int | None = None  # set by the session after opening a mailbox
         self.kinds: dict[str, Kind] = {}  # wire name -> kind, filled in after LIST
+        self.readable: frozenset[str] | None = None  # wire names the config allows (None: all), set after LIST
         self.sent: list[tuple[str, ...]] = []  # command log (LOGIN arguments redacted)
         self._sending = False  # True only while _command is sending a checked command
         super().__init__(host, port, timeout=timeout)
 
     def set_kinds(self, kinds: Mapping[str, Kind]) -> None:
         self.kinds = dict(kinds)
+
+    def set_readable(self, wires: frozenset[str] | None) -> None:
+        """Restrict EXAMINE/STATUS (and, in triage, SELECT and move/copy targets) to these mailboxes."""
+        self.readable = wires
+
+    def _require_readable(self, quoted: str, what: str) -> None:
+        if self.readable is not None and unquote(quoted) not in self.readable:
+            raise CommandRefused(f"{what}: that mailbox is not in readable_folders")
 
     # -- policy --------------------------------------------------------------
 
@@ -240,6 +249,7 @@ class GuardedIMAP4(imaplib.IMAP4):
         if name == "EXAMINE":
             if len(args) != 1 or not isinstance(args[0], str) or not QUOTED_RE.fullmatch(args[0]):
                 raise CommandRefused("EXAMINE takes exactly one quoted mailbox name")
+            self._require_readable(args[0], "EXAMINE")
             return
         if name == "STATUS":
             if (
@@ -249,6 +259,7 @@ class GuardedIMAP4(imaplib.IMAP4):
                 or not _STATUS_ITEMS_RE.fullmatch(str(args[1]))
             ):
                 raise CommandRefused("STATUS takes a quoted mailbox name and a list of counters")
+            self._require_readable(args[0], "STATUS")
             return
         # UID
         sub = str(args[0]).upper() if args else ""
