@@ -737,3 +737,24 @@ def test_write_file_keeps_a_maximum_length_password_readable(tmp_path):
     assert credentials.read_file(p) == "x" * credentials.MAX_BYTES
     with pytest.raises(CredentialError, match="longer than"):
         credentials.write_file(tmp_path / "too-long", "x" * (credentials.MAX_BYTES + 1))
+
+
+def test_serve_accepts_a_lowercase_fingerprint(bridge, tmp_path, monkeypatch):
+    from proton_bridge_mcp import cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    fp = fingerprint_pem(bridge.cert_pem.decode()).lower()
+    save_config(Config(username="u", cert_fingerprint=fp, credential_source="file", credential_file="/x/pw"))
+    (tmp_path / "bridge-cert.pem").write_bytes(bridge.cert_pem)
+    problems: list[str | None] = []
+
+    class Server:
+        def run(self, transport: str) -> None:
+            pass
+
+    def make(cfg, pem, problem):
+        problems.append(problem)
+        return Server()
+
+    assert cli.main(["serve"], cli.Build(make_server=make)) == 0
+    assert problems == [None]

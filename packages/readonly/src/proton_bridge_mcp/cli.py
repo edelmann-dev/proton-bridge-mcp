@@ -381,7 +381,7 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     if args.no_check:
         print("\nSkipping the connection test (--no-check).")
     elif source == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
-        if old_fp and old_fp != fp:  # replacing a pin that may work: only when asked for explicitly
+        if old_fp and not _same_fp(old_fp, fp):  # replacing a pin that may work: only when asked for explicitly
             _err(
                 "The login test can't run here (the systemd credential exists only inside the service), and this "
                 "would replace the pinned certificate untested. Pass --no-check to do that."
@@ -440,7 +440,7 @@ def cmd_pin(args: argparse.Namespace) -> int:
     if args.no_check:
         pass
     elif credentials.source_of(cfg) == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
-        if cfg.cert_fingerprint and cfg.cert_fingerprint != fp:
+        if cfg.cert_fingerprint and not _same_fp(cfg.cert_fingerprint, fp):
             _err(
                 "Not changed: the login test can't run here (the systemd credential exists only inside the service). "
                 "Pass --no-check to replace the pinned certificate untested."
@@ -495,7 +495,7 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
         print(f"cert:      {pem_file}: {e}")
         return 1
     else:
-        state = "matches config" if fp == cfg.cert_fingerprint else "DOES NOT MATCH config; run repin"
+        state = "matches config" if _same_fp(fp, cfg.cert_fingerprint) else "DOES NOT MATCH config; run repin"
         print(f"cert:      {pem_file} ({state})")
         print(f"           {fp}")
     print(f"password:  {credentials.describe(cfg)}")
@@ -504,6 +504,11 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     if args.check:
         return _check(cfg)
     return 0
+
+
+def _same_fp(a: str, b: str) -> bool:
+    """Fingerprints compare case-insensitively, as the TLS check does."""
+    return a.upper() == b.upper()
 
 
 def _check_pin(cfg: Config, pem: str) -> None:
@@ -515,7 +520,7 @@ def _check_pin(cfg: Config, pem: str) -> None:
         raise ConfigError(
             f"the pinned certificate {cert_path()} is not a valid certificate; run `{prog()} repin`"
         ) from None
-    if fp != cfg.cert_fingerprint:
+    if not _same_fp(fp, cfg.cert_fingerprint):
         raise ConfigError(f"the pinned certificate does not match cert_fingerprint in the config; run `{prog()} repin`")
 
 
