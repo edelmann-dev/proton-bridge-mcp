@@ -20,12 +20,11 @@ APP_NAME = "proton-bridge-mcp"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 1143
 
-# Output and write caps. Config may lower or raise the defaults, never above the hard maxima.
+# Output caps. Config may lower or raise the defaults, never above the hard maxima.
 DEFAULT_MAX_RESULTS = 25
 HARD_MAX_RESULTS = 100
 DEFAULT_MAX_BODY_CHARS = 20_000
 HARD_MAX_BODY_CHARS = 100_000
-WRITE_CAP = 25
 
 
 class Mode(StrEnum):

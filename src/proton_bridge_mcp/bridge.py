@@ -1,4 +1,4 @@
-"""How Proton Mail Bridge presents a Proton mailbox over IMAP, and which moves are safe.
+"""How Proton Mail Bridge presents a Proton mailbox over IMAP.
 
 Bridge (v3, gluon) maps Proton's model onto IMAP like this:
 
@@ -20,6 +20,7 @@ IMAP operations become Proton API calls:
 * gluon first *removes* a message from the target mailbox if it is already there
   (MOVE/COPY into a mailbox that holds the message). For Trash that path can
   permanently delete, so every move/copy target is checked first.
+  (The full build's write rules are built on this.)
 * ``\\Seen`` = read/unread; ``\\Flagged`` = Starred.
 """
 
@@ -56,17 +57,6 @@ _SPECIAL_USE = {
     "\\drafts": Kind.DRAFTS,
     "\\flagged": Kind.STARRED,
 }
-
-# Where a message may be moved *from*: only real Proton folders, so a move never
-# silently strips a label (Labels/*) or a star (Starred), and never touches
-# All Mail, Sent, Drafts or Scheduled.
-MOVE_SOURCES = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.TRASH, Kind.SPAM, Kind.FOLDER})
-# Where a message may be moved *to*, at the guard level. Tools narrow this further.
-MOVE_TARGETS = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.TRASH, Kind.FOLDER})
-# Mailboxes no write tool ever opens read-write.
-NOT_WRITABLE = frozenset({Kind.DRAFTS, Kind.OTHER, Kind.CONTAINER})
-# Targets of the generic move_to_folder tool: not Trash (that's the trash tool), not Spam.
-MOVE_TO_FOLDER_TARGETS = frozenset({Kind.INBOX, Kind.ARCHIVE, Kind.FOLDER})
 
 
 @dataclass(frozen=True)

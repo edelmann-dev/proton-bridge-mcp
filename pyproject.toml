@@ -13,7 +13,11 @@ dependencies = [
 ]
 
 [project.scripts]
-proton-bridge-mcp = "proton_bridge_mcp:main"
+proton-bridge-mcp = "proton_bridge_mcp_triage:main"
+
+[tool.uv.build-backend]
+# Two modules for now; the read-only module becomes its own package in the next step of the plan.
+module-name = ["proton_bridge_mcp", "proton_bridge_mcp_triage"]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

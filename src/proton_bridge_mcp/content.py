@@ -29,6 +29,7 @@ UNTRUSTED_NOTICE = (
 MAX_HEADER_CHARS = 1000
 MAX_ADDRESSES = 50
 MAX_ATTACHMENTS = 100
+MAX_CONTENT_TYPE_CHARS = 255
 
 
 def new_nonce() -> str:
@@ -229,6 +230,11 @@ def _filename(part: Message) -> str | None:
     return _clean_header(name) if name else None
 
 
+def _content_type(part: Message) -> str:
+    """The part's MIME type, cleaned like a header and capped (it is sender-controlled text)."""
+    return _clean_header(part.get_content_type())[:MAX_CONTENT_TYPE_CHARS]
+
+
 def _leaves(part: Message, *, root: bool = True) -> Iterator[Message]:
     """Leaf parts of the message body.
 
@@ -263,7 +269,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
                     {
                         "filename": _filename(part)
                         or ("(attached message)" if part.get_content_maintype() == "message" else "(unnamed)"),
-                        "content_type": ctype,
+                        "content_type": _content_type(part),
                         "size_bytes": len(part.as_bytes()),
                     }
                 )
@@ -277,7 +283,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
             attachments.append(
                 {
                     "filename": filename or "(unnamed)",
-                    "content_type": ctype,
+                    "content_type": _content_type(part),
                     "size_bytes": len(payload) if isinstance(payload, bytes) else None,
                 }
             )

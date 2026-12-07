@@ -202,7 +202,7 @@ def test_encoded_words_and_8bit_headers():
 
 
 def test_audit_log_permissions(tmp_path: Path):
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     log = AuditLog(tmp_path / "logs" / "audit.jsonl")
     log.write({"tool": "x"})
@@ -254,7 +254,7 @@ def test_audit_write_loops_on_short_writes(tmp_path, monkeypatch):
     import json
     import os
 
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     real = os.write
     monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:7]))
@@ -315,7 +315,7 @@ def test_audit_appends_from_several_processes_stay_whole(tmp_path):
 def _append_many(path: str, n: int) -> None:
     import os
 
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     real = os.write
     os.write = lambda fd, data: real(fd, data[:512])  # force short writes
@@ -340,3 +340,16 @@ def test_named_inline_multipart_is_metadata_but_named_root_is_body():
         b"--o\r\nContent-Type: text/plain\r\n\r\nroot body\r\n--o--\r\n"
     )
     assert "root body" in parse_message(root)["body"]
+
+
+def test_attachment_content_type_is_cleaned_and_capped():
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+        b"--b\r\nContent-Type: application/x\x1b[31m\xe2\x80\xaeevil" + b"y" * 3000 + b"\r\n"
+        b'Content-Disposition: attachment; filename="f.bin"\r\n\r\nxx\r\n--b--\r\n'
+    )
+    (att,) = parse_message(raw)["attachments"]
+    assert "\x1b" not in att["content_type"] and "‮" not in att["content_type"]
+    assert len(att["content_type"]) <= 255

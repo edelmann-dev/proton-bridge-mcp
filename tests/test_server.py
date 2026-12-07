@@ -9,7 +9,7 @@ import pytest
 from mcp import Client
 
 from proton_bridge_mcp.config import Mode
-from proton_bridge_mcp.server import build_server
+from proton_bridge_mcp_triage.server import build_server
 
 from .conftest import make_mailer
 from .fakebridge import FakeBridge
@@ -97,9 +97,17 @@ async def test_write_cap_enforced_by_schema(bridge, tmp_path):
         assert res.is_error
 
 
-@pytest.mark.parametrize(("mode", "count"), [(Mode.READ_ONLY, 3), (Mode.TRIAGE, 12)])
-async def test_stdio_entry_point(bridge, tmp_path, mode, count):
-    """The real `serve` command over stdio: tools match the configured mode; stdout carries only MCP."""
+@pytest.mark.parametrize(
+    ("package", "mode", "count"),
+    [
+        ("proton_bridge_mcp_triage", Mode.READ_ONLY, 3),
+        ("proton_bridge_mcp_triage", Mode.TRIAGE, 12),
+        ("proton_bridge_mcp", Mode.READ_ONLY, 3),
+        ("proton_bridge_mcp", Mode.TRIAGE, 3),  # the read-only build ignores a triage config
+    ],
+)
+async def test_stdio_entry_point(bridge, tmp_path, package, mode, count):
+    """The real `serve` command over stdio: tools match the build and mode; stdout carries only MCP."""
     import sys
 
     from mcp import Client, StdioServerParameters
@@ -113,7 +121,7 @@ async def test_stdio_entry_point(bridge, tmp_path, mode, count):
     (cfg_dir / "bridge-cert.pem").write_bytes(bridge.cert_pem)
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", "from proton_bridge_mcp import main; main()", "serve"],
+        args=["-c", f"from {package} import main; main()", "serve"],
         env={"PROTON_BRIDGE_MCP_CONFIG_DIR": str(cfg_dir), "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs")},
     )
     async with Client(params) as c:
@@ -125,7 +133,8 @@ async def test_stdio_entry_point(bridge, tmp_path, mode, count):
         assert "setup" in res.content[0].text or "Keychain" in res.content[0].text
 
 
-async def test_stdio_serves_read_tools_before_setup(tmp_path):
+@pytest.mark.parametrize("package", ["proton_bridge_mcp_triage", "proton_bridge_mcp"])
+async def test_stdio_serves_read_tools_before_setup(tmp_path, package):
     """Without a config the server still starts (read tools only) and every call says to run setup."""
     import sys
 
@@ -133,7 +142,7 @@ async def test_stdio_serves_read_tools_before_setup(tmp_path):
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", "from proton_bridge_mcp import main; main()", "serve"],
+        args=["-c", f"from {package} import main; main()", "serve"],
         env={
             "PROTON_BRIDGE_MCP_CONFIG_DIR": str(tmp_path / "none"),
             "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs"),

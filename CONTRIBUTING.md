@@ -9,8 +9,12 @@ real mailbox, so changes are reviewed with that in mind.
   fake Bridge in `tests/fakebridge.py` and made-up data.
 - **Security problems go through private reporting**, not issues: see [SECURITY.md](SECURITY.md).
 - **Keep the guarantees.** The server must never send mail, delete permanently, create/rename/delete folders or
-  labels, or append messages. Write actions stay opt-in, narrow and reversible. A change that touches
-  `src/proton_bridge_mcp/guard.py` or the write tools needs tests that prove the invariants still hold.
+  labels, or append messages. Write actions stay opt-in, narrow and reversible. A change that touches a guard
+  (`src/proton_bridge_mcp/guard.py`, `src/proton_bridge_mcp_triage/guard.py`) or the write tools needs tests that
+  prove the invariants still hold.
+- **Keep the read-only package read-only.** `src/proton_bridge_mcp/` is the complete read-only server; everything
+  that can write lives in `src/proton_bridge_mcp_triage/`, which builds on it. The read-only package must never import
+  the triage package or send anything but read commands (`tests/test_structure.py` checks both).
 - Discuss larger changes in an issue first.
 
 ## Development

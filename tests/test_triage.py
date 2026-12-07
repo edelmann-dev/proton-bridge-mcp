@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from proton_bridge_mcp.client import MailError
-from proton_bridge_mcp.guard import TRIAGE_COMMANDS
+from proton_bridge_mcp.guard import READ_ONLY_COMMANDS
 from proton_bridge_mcp.tools import Mailer, MessageRef
 
 from .conftest import Sessions
@@ -25,7 +25,7 @@ def assert_invariants(bridge: FakeBridge, sessions: Sessions, given: dict[str, s
     """Only allowlisted commands, writes only to given UIDs (per mailbox), nothing ever perma-deleted."""
     selected: str | None = None
     for cmd in sessions.sent:
-        assert cmd[0] in TRIAGE_COMMANDS, cmd
+        assert cmd[0] in READ_ONLY_COMMANDS | {"SELECT"}, cmd
         if cmd[0] in ("SELECT", "EXAMINE"):
             selected = cmd[1].strip('"')
         if cmd[0] == "UID" and cmd[1] in ("STORE", "COPY", "MOVE", "EXPUNGE"):
@@ -390,7 +390,7 @@ def test_verification_failure_keeps_moves_and_undo(bridge, triage, monkeypatch):
 
 def test_connection_lost_mid_batch_reports_everything_and_stops(bridge, triage, monkeypatch):
     """A transport error after a write: no more commands; moved / in-flight / not attempted are all reported."""
-    from proton_bridge_mcp.client import Session
+    from proton_bridge_mcp_triage.client import WriteSession as Session
 
     mailer, sessions = triage
     gids = [bridge.add(f"m{i}") for i in range(3)]
@@ -420,7 +420,7 @@ def test_connection_lost_mid_batch_reports_everything_and_stops(bridge, triage, 
 
 
 def test_refused_write_is_failed_and_batch_continues(bridge, triage, monkeypatch):
-    from proton_bridge_mcp.client import Session
+    from proton_bridge_mcp_triage.client import WriteSession as Session
 
     mailer, _ = triage
     gids = [bridge.add(f"m{i}") for i in range(2)]

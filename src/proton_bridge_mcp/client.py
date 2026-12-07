@@ -9,10 +9,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from types import TracebackType
-from typing import Any
+from typing import Any, Self
 
 from .bridge import Folder, Kind, classify
-from .config import Config, Mode, require_loopback
+from .config import Config, require_loopback
 from .guard import GuardedIMAP4
 from .imap_text import mutf7_decode, parse_list_response, quote
 from .tls import check_peer, pinned_context
@@ -23,8 +23,6 @@ PasswordProvider = Callable[[str], str]
 
 MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 HEADER_FIELDS = "FROM TO CC SUBJECT DATE MESSAGE-ID X-PM-GLUON-ID"
-GLUON_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_COPYUID_RE = re.compile(r"COPYUID (\d+) (\d+) (\d+)")
 
 
 class MailError(Exception):
@@ -93,7 +91,9 @@ def imap_date(d: date) -> str:
 
 
 class Session:
-    """A connected, logged-in, guarded IMAP session. Use as a context manager."""
+    """A connected, logged-in, read-only guarded IMAP session. Use as a context manager."""
+
+    guard_class: type[GuardedIMAP4] = GuardedIMAP4
 
     def __init__(self, cfg: Config, pem: str, password_provider: PasswordProvider, *, timeout: float = 30.0) -> None:
         self.cfg = cfg
@@ -106,9 +106,9 @@ class Session:
 
     # -- lifecycle -----------------------------------------------------------
 
-    def __enter__(self) -> Session:
+    def __enter__(self) -> Self:
         require_loopback(self.cfg.host)
-        imap = GuardedIMAP4(self.cfg.host, self.cfg.port, mode=self.cfg.mode, timeout=self._timeout)
+        imap = self.guard_class(self.cfg.host, self.cfg.port, timeout=self._timeout)
         self.imap = imap
         self._sent_log = imap.sent
         try:
@@ -203,19 +203,21 @@ class Session:
                 out[key.lower()] = int(m.group(1))
         return out
 
-    def open(self, folder: Folder, *, writable: bool) -> int:
-        """SELECT (writable) or EXAMINE a folder and return its UIDVALIDITY."""
-        if writable and self.cfg.mode is not Mode.TRIAGE:
-            raise MailError("write access needs triage mode")
+    def examine(self, folder: Folder) -> int:
+        """Open a folder read-only (EXAMINE) and return its UIDVALIDITY."""
         imap = self.conn
         imap.untagged_responses = {}
-        imap.is_readonly = not writable
-        name = "SELECT" if writable else "EXAMINE"
-        typ, data = imap._simple_command(name, quote(folder.wire))
+        imap.is_readonly = True
+        typ, data = imap._simple_command("EXAMINE", quote(folder.wire))
+        return self._opened(folder, typ, data, "EXAMINE")
+
+    def _opened(self, folder: Folder, typ: str, data: Any, what: str) -> int:
+        """Finish opening a folder: check the reply and return its UIDVALIDITY."""
+        imap = self.conn
         if typ != "OK":
             imap.state = "AUTH"
             imap.selected = None
-            self._ok(typ, data, f"{name} {folder.name}")
+            self._ok(typ, data, f"{what} {folder.name}")
         imap.state = "SELECTED"
         uv = imap.untagged_responses.get("UIDVALIDITY", [b"0"])[-1]
         try:
@@ -272,50 +274,3 @@ class Session:
             raise MailError(f"message is {meta[0].size} bytes; larger than the {MAX_MESSAGE_BYTES} byte limit")
         full = self.uid_fetch([uid], "(UID FLAGS BODY.PEEK[])")
         return full[0] if full else None
-
-    def find_gluon_id(self, gluon_id: str) -> list[int]:
-        """UIDs in the open folder holding the message with this Bridge-internal ID.
-
-        Bridge (gluon) stamps every message with ``X-Pm-Gluon-Id``, its internal message ID, overwriting
-        any value a sender supplied. It is the same ID gluon uses to decide whether a mailbox already
-        holds a message, so it is the exact identity to check before a move or copy.
-        """
-        if not GLUON_ID_RE.match(gluon_id):
-            raise MailError("message has no valid Bridge internal ID; refusing to act on a message I can't track")
-        return self.uid_search(["HEADER", "X-Pm-Gluon-Id", quote(gluon_id)])
-
-    # -- writing (triage only; the guard checks every one) --------------------
-
-    def uid_store(self, uid: int, op: str, flag: str) -> None:
-        typ, data = self.conn._simple_command("UID", "STORE", str(uid), op, f"({flag})")
-        self._ok(typ, data, f"STORE {op} {flag}")
-
-    def _copyuid(self, data: Any) -> tuple[int, int] | None:
-        """(target UIDVALIDITY, new UID) from a COPYUID response code, if the server sent one."""
-        texts = [d.decode("ascii", "replace") for d in (data or []) if isinstance(d, bytes)]
-        texts += [
-            d.decode("ascii", "replace")
-            for d in self.conn.untagged_responses.pop("COPYUID", [])
-            if isinstance(d, bytes)
-        ]
-        for text in texts:
-            m = _COPYUID_RE.search(text if text.startswith("COPYUID") or "COPYUID" in text else f"COPYUID {text}")
-            if m:
-                return int(m.group(1)), int(m.group(3))
-        return None
-
-    def uid_copy(self, uid: int, target: Folder) -> tuple[int, int] | None:
-        self.conn.untagged_responses.pop("COPYUID", None)
-        typ, data = self.conn._simple_command("UID", "COPY", str(uid), quote(target.wire))
-        self._ok(typ, data, f"COPY to {target.name}")
-        return self._copyuid(data)
-
-    def uid_move(self, uid: int, target: Folder) -> tuple[int, int] | None:
-        self.conn.untagged_responses.pop("COPYUID", None)
-        typ, data = self.conn._simple_command("UID", "MOVE", str(uid), quote(target.wire))
-        self._ok(typ, data, f"MOVE to {target.name}")
-        return self._copyuid(data)
-
-    def uid_expunge(self, uid: int) -> None:
-        typ, data = self.conn._simple_command("UID", "EXPUNGE", str(uid))
-        self._ok(typ, data, "UID EXPUNGE")

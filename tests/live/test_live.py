@@ -27,6 +27,7 @@ from proton_bridge_mcp.client import MailError, Session
 from proton_bridge_mcp.config import Mode, audit_log_path, cert_path, load_config
 from proton_bridge_mcp.guard import CommandRefused
 from proton_bridge_mcp.tools import Mailer, MessageRef
+from proton_bridge_mcp_triage.tools import TriageMailer
 
 pytestmark = [
     pytest.mark.live,
@@ -36,9 +37,11 @@ pytestmark = [
 SUBJECT = os.environ.get("PBM_LIVE_SUBJECT", "")
 
 
-def mailer(mode: Mode) -> Mailer:
+def mailer(mode: Mode) -> Any:
+    """Read-only: the read-only build's Mailer. Triage: the full build's TriageMailer."""
     cfg = replace(load_config(), mode=mode)
-    return Mailer(cfg, cert_path().read_text(encoding="ascii"), keychain.get_password)
+    cls = TriageMailer if mode is Mode.TRIAGE else Mailer
+    return cls(cfg, cert_path().read_text(encoding="ascii"), keychain.get_password)
 
 
 def audit_tail(n: int = 1) -> list[dict[str, Any]]:
@@ -71,9 +74,10 @@ def test_ro_read_keeps_message_unread() -> None:
 
 def test_ro_mode_cannot_write() -> None:
     m = mailer(Mode.READ_ONLY)
+    assert not hasattr(m, "mark_read")  # the read-only Mailer has no write tools at all
     ref = MessageRef(folder="INBOX", uidvalidity=1, uid=1)
-    with pytest.raises(MailError, match="triage"):
-        m.mark_read([ref])
+    with pytest.raises(MailError, match="triage"):  # the full build refuses writes in read-only mode
+        TriageMailer(m.cfg, cert_path().read_text(encoding="ascii"), keychain.get_password).mark_read([ref])
     with Session(m.cfg, cert_path().read_text(encoding="ascii"), keychain.get_password) as s:
         with pytest.raises(CommandRefused):
             s.conn._simple_command("SELECT", '"INBOX"')

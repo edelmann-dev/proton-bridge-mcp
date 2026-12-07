@@ -1,0 +1,69 @@
+"""The full build's command line: the read-only command line plus the triage mode.
+
+Adds the mode question to ``setup``, the ``mode`` command, the audit log to ``status``, and serves the
+triage tools when the config enables triage mode. In read-only mode it serves exactly what the
+read-only build serves, with the read-only guard.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from dataclasses import replace
+
+from mcp.server import MCPServer
+
+from proton_bridge_mcp import cli as base
+from proton_bridge_mcp import keychain
+from proton_bridge_mcp.config import Config, ConfigError, Mode, audit_log_path, load_config, save_config
+
+from .audit import AuditLog
+
+
+def _choose_mode(existing: Config | None) -> Mode:
+    triage = base._yes(
+        "\nEnable triage mode? Claude could then mark read/unread, star, label, archive and move to Trash "
+        "(always reversible; never send, never delete permanently).",
+        default=existing.mode is Mode.TRIAGE if existing else False,
+    )
+    return Mode.TRIAGE if triage else Mode.READ_ONLY
+
+
+def _status_lines(cfg: Config) -> list[str]:
+    return [f"mode:      {cfg.mode.value}", f"audit log: {audit_log_path()}"]
+
+
+def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServer:
+    if problem is not None or cfg is None or pem is None or cfg.mode is not Mode.TRIAGE:
+        return base._read_only_server(cfg, pem, problem)
+    from .server import build_server
+    from .tools import TriageMailer
+
+    mailer = TriageMailer(cfg, pem, keychain.get_password, audit=AuditLog())
+    logging.getLogger(__name__).info("triage mode: write tools registered")
+    return build_server(lambda: mailer, Mode.TRIAGE)
+
+
+def cmd_mode(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        base._err(str(e))
+        return 1
+    new = Mode(args.mode)
+    save_config(replace(cfg, mode=new))
+    print(f"mode: {new.value} (restart Claude Desktop / start a new Claude Code session to apply)")
+    return 0
+
+
+def _add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_mode = sub.add_parser("mode", help="switch between read-only and triage")
+    p_mode.add_argument("mode", choices=[m.value for m in Mode])
+    p_mode.set_defaults(func=cmd_mode)
+
+
+FULL = base.Build(choose_mode=_choose_mode, status_lines=_status_lines, make_server=_server, add_commands=_add_commands)
+
+
+def main(argv: list[str] | None = None) -> int:
+    return base.main(argv, FULL)
