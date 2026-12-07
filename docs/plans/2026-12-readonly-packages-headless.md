@@ -212,7 +212,8 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
    `gh workflow run package.yml --ref vX.Y.Z` (this one job gets `actions: write`; `workflow_dispatch` is allowed with
    `GITHUB_TOKEN`, a tag push is not).
 3. **Release build** (`package.yml` on the tag ref; asserts `github.ref_type == 'tag'`): rebuilds and re-tests from the
-   tag commit, attests the **unsigned** build outputs, uploads them to the draft release under distinct names
+   tag commit, generates SBOMs, attests the **unsigned** build outputs and SBOMs, creates the draft release if it
+   is missing (so a run that stopped after the push recovers), and uploads them under distinct names
    (`*.rpm.unsigned`, …, `--clobber` on re-runs).
 4. **Signing** (same workflow, environment with reviewer and `v*` tag policy): downloads the unsigned outputs from the
    draft release and verifies them with `gh attestation verify` (this repository, `package.yml`, source commit = the
@@ -224,7 +225,7 @@ tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the re
 - **Recovery** is always a `workflow_dispatch` of `package.yml` **on the tag ref** (never on `main` with a tag input,
   which the signing environment's tag policy would refuse), with input `sign_only`: `false` re-runs steps 3–4 (e.g.
   the tag was pushed but the dispatch or build failed), `true` re-runs step 4 only (already-signed assets are
-  detected and skipped). "Artifacts only from the same run" applies to workflow artifacts between jobs of one run;
+  verified by attestation, then skipped). "Artifacts only from the same run" applies to workflow artifacts between jobs of one run;
   release assets are always verified by attestation. No caches in release jobs; never `pull_request_target`.
 - Rulesets: as set in P0 (no PR requirement on `main`, because `GITHUB_TOKEN` can't be a bypass actor). Requiring PRs
   later means a deploy key or own GitHub App as bypass actor plus a loop guard.
