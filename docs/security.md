@@ -70,8 +70,8 @@ an existing label, move to an existing folder), with these limits:
 **Known issues in the current release** (fixed in the next one):
 
 - A crafted encoded-word in a header (for example a Subject in the `utf-7` or `unicode_escape` charset) can decode to
-  text that can't be written as UTF-8. Searching a folder that holds such a message fails, and a write to it changes
-  the message but writes no audit entry and returns an error instead of the per-message results.
+  text that can't be written as UTF-8. A search fails when the results it returns include such a message, and a
+  write to it changes the message but writes no audit entry and returns an error instead of the per-message results.
 - Attachment content types are returned as the sender wrote them, without the stripping applied to headers.
 
 **Untrusted content.** Results put message-derived fields under `untrusted`; the body is wrapped in
