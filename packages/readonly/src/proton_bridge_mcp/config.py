@@ -1,13 +1,18 @@
-"""Local configuration: where things live, what mode the server runs in.
+"""Local configuration: where things live and how to reach Bridge.
 
-The config file holds no secrets. The Bridge password lives in the macOS
-Keychain (see ``keychain.py``); the pinned Bridge certificate is public data.
+The config file holds no secrets. The Bridge password comes from the configured credential source (see
+``credentials.py``); the pinned Bridge certificate is public data.
+
+Managed mode (``PROTON_BRIDGE_MCP_MANAGED=1``, for system services): the config directory, ``config.toml`` and the
+pinned certificate must be owned by root, not writable by group or others, and not symlinks, and the program never
+writes them. An unprivileged service can then read its settings but can't change where it sends the password.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import os
+import stat
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -46,6 +51,20 @@ HARD_MAX_BODY_CHARS = 100_000
 
 class ConfigError(Exception):
     """The local configuration is missing or invalid."""
+
+
+CREDENTIAL_SOURCES = ("macos-keychain", "systemd-credential", "file")
+
+
+def managed() -> bool:
+    """Managed mode, from PROTON_BRIDGE_MCP_MANAGED: "1" on; unset, empty or "0" off; anything else is refused
+    (a typo must not silently switch the checks off)."""
+    value = os.environ.get("PROTON_BRIDGE_MCP_MANAGED", "")
+    if value in ("", "0"):
+        return False
+    if value == "1":
+        return True
+    raise ConfigError('PROTON_BRIDGE_MCP_MANAGED must be "1" (on) or "0" (off)')
 
 
 def config_dir() -> Path:
@@ -98,6 +117,8 @@ class Config:
     max_results: int = DEFAULT_MAX_RESULTS
     max_body_chars: int = DEFAULT_MAX_BODY_CHARS
     cert_fingerprint: str = field(default="")
+    credential_source: str | None = None  # None: the platform default (macos-keychain on macOS, none elsewhere)
+    credential_file: str | None = None  # absolute path, for credential_source = "file"
     triage: Mapping[str, Any] = field(default_factory=dict)  # the [triage] table, only for the full build
 
     def __post_init__(self) -> None:
@@ -110,19 +131,111 @@ class Config:
             raise ConfigError(f"max_body_chars must be 1..{HARD_MAX_BODY_CHARS}")
         if not self.username:
             raise ConfigError("username is empty")
+        if self.credential_source is not None and self.credential_source not in CREDENTIAL_SOURCES:
+            raise ConfigError(f"credential_source must be one of: {', '.join(CREDENTIAL_SOURCES)}")
+        if self.credential_source == "file":
+            if not self.credential_file or not Path(self.credential_file).is_absolute():
+                raise ConfigError('credential_source = "file" needs credential_file, an absolute path')
+        elif self.credential_file is not None:
+            raise ConfigError('credential_file is only used with credential_source = "file"')
+
+
+def _check_managed_owner(path: Path, st: os.stat_result, what: str) -> None:
+    if st.st_uid != 0:
+        raise ConfigError(f"managed mode: {what} {path} must be owned by root")
+    if st.st_mode & 0o022:
+        raise ConfigError(f"managed mode: {what} {path} must not be writable by group or others")
+
+
+MAX_CONFIG_BYTES = 1024 * 1024
+
+
+def _open_managed_dir() -> int:
+    """Open the managed config directory without following a symlink and check it; returns its fd."""
+    if os.geteuid() == 0:
+        raise ConfigError("managed mode: run the service as an unprivileged user, not root")
+    override = os.environ.get("PROTON_BRIDGE_MCP_CONFIG_DIR")
+    if not override:
+        raise ConfigError("managed mode needs a fixed PROTON_BRIDGE_MCP_CONFIG_DIR")
+    directory = Path(override)
+    if not directory.is_absolute() or ".." in directory.parts:
+        raise ConfigError("managed mode: PROTON_BRIDGE_MCP_CONFIG_DIR must be an absolute path without '..'")
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as e:  # ELOOP / ENOTDIR for a symlink or a file
+        raise ConfigError(f"managed mode: config directory {directory} can't be opened safely ({e.strerror})") from None
+    try:
+        _check_managed_owner(directory, os.fstat(dir_fd), "config directory")
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd
+
+
+def _read_protected(path: Path, what: str) -> bytes:
+    """Read a config file; in managed mode only if it is a root-owned regular file nobody else can change, opened
+    relative to the checked config directory (its ancestors must be root-owned too; see the docs)."""
+    if not managed():
+        return path.read_bytes()
+    dir_fd = _open_managed_dir()
+    try:
+        if path.parent != config_dir():
+            raise ConfigError(f"managed mode: {what} must be in {config_dir()}")
+        try:
+            fd = os.open(
+                path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd
+            )
+        except FileNotFoundError:
+            raise
+        except OSError as e:  # ELOOP for a symlink
+            raise ConfigError(f"managed mode: {what} {path} can't be opened safely ({e.strerror})") from None
+    finally:
+        os.close(dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError(f"managed mode: {what} {path} must be a regular file")
+        _check_managed_owner(path, st, what)
+        data = b""
+        while len(data) <= MAX_CONFIG_BYTES and (chunk := os.read(fd, 65536)):
+            data += chunk
+        if len(data) > MAX_CONFIG_BYTES:
+            raise ConfigError(f"managed mode: {what} {path} is too large")
+        return data
+    finally:
+        os.close(fd)
+
+
+def read_pinned_cert() -> str:
+    """The pinned Bridge certificate (PEM), with the managed-mode checks."""
+    try:
+        return _read_protected(cert_path(), "pinned certificate").decode("ascii")
+    except UnicodeDecodeError:
+        raise ConfigError(f"pinned certificate {cert_path()} is not an ASCII PEM file") from None
+
+
+def refuse_if_managed() -> None:
+    if managed():
+        raise ConfigError(
+            "managed mode: the config and certificate are maintained by the administrator, not by this program"
+        )
 
 
 def load_config(path: Path | None = None) -> Config:
     path = path or config_path()
-    if not path.exists():
+    if not path.exists() and not managed():
         raise ConfigError(f"no config at {path}; run `{prog()} setup` in a terminal first")
-    with path.open("rb") as f:
-        raw = tomllib.load(f)
+    try:
+        raw = tomllib.loads(_read_protected(path, "config").decode("utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(f"no config at {path}") from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{path} is not valid TOML: {e}") from None
     triage = raw.pop(TRIAGE_TABLE, {})
     if not isinstance(triage, dict):
         raise ConfigError(f"[{TRIAGE_TABLE}] must be a table")
     if any("password" in k.lower() for k in (*raw, *triage)):
-        raise ConfigError("passwords do not belong in the config file; the password lives in the Keychain")
+        raise ConfigError("passwords do not belong in the config file; the password comes from the credential source")
     if "mode" in raw:  # written by 0.1.x: move it into the [triage] table
         legacy = raw.pop("mode")
         if legacy not in ("read-only", "triage"):
@@ -130,19 +243,46 @@ def load_config(path: Path | None = None) -> Config:
         if "enabled" in triage:
             raise ConfigError(f"mode and [{TRIAGE_TABLE}] enabled are both set; keep only [{TRIAGE_TABLE}]")
         triage = {**triage, "enabled": legacy == "triage"}
-    known = {"username", "host", "port", "max_results", "max_body_chars", "cert_fingerprint"}
+    known = {
+        "username",
+        "host",
+        "port",
+        "max_results",
+        "max_body_chars",
+        "cert_fingerprint",
+        "credential_source",
+        "credential_file",
+    }
     unknown = set(raw) - known
     if unknown:
         raise ConfigError(f"unknown config keys: {', '.join(sorted(unknown))}")
     return Config(
         username=str(raw.get("username", "")),
         host=str(raw.get("host", DEFAULT_HOST)),
-        port=int(raw.get("port", DEFAULT_PORT)),
-        max_results=int(raw.get("max_results", DEFAULT_MAX_RESULTS)),
-        max_body_chars=int(raw.get("max_body_chars", DEFAULT_MAX_BODY_CHARS)),
+        port=_int(raw, "port", DEFAULT_PORT),
+        max_results=_int(raw, "max_results", DEFAULT_MAX_RESULTS),
+        max_body_chars=_int(raw, "max_body_chars", DEFAULT_MAX_BODY_CHARS),
         cert_fingerprint=str(raw.get("cert_fingerprint", "")),
+        credential_source=_opt_str(raw, "credential_source"),
+        credential_file=_opt_str(raw, "credential_file"),
         triage=triage,
     )
+
+
+def _int(raw: Mapping[str, Any], key: str, default: int) -> int:
+    value = raw.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ConfigError(f"{key} must be a whole number")
+    return value
+
+
+def _opt_str(raw: Mapping[str, Any], key: str) -> str | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"{key} must be a string")
+    return value
 
 
 def _toml_value(value: Any) -> str:
@@ -178,8 +318,8 @@ def check_writable(cfg: Config) -> None:
 
 def _render(cfg: Config) -> str:
     text = (
-        "# proton-bridge-mcp configuration, shared by both builds. No secrets here: the Bridge password is in the\n"
-        "# macOS Keychain.\n"
+        "# proton-bridge-mcp configuration, shared by both builds. No secrets here: the Bridge password comes from\n"
+        "# the credential source (the macOS Keychain by default on macOS).\n"
         f"username = {_toml_str(cfg.username)}\n"
         f"host = {_toml_str(cfg.host)}\n"
         f"port = {cfg.port}\n"
@@ -187,6 +327,10 @@ def _render(cfg: Config) -> str:
         f"max_body_chars = {cfg.max_body_chars}\n"
         f"cert_fingerprint = {_toml_str(cfg.cert_fingerprint)}\n"
     )
+    if cfg.credential_source is not None:
+        text += f"credential_source = {_toml_str(cfg.credential_source)}\n"
+    if cfg.credential_file is not None:
+        text += f"credential_file = {_toml_str(cfg.credential_file)}\n"
     if cfg.triage:
         text += (
             f"\n[{TRIAGE_TABLE}]\n"
@@ -198,6 +342,7 @@ def _render(cfg: Config) -> str:
 
 
 def save_config(cfg: Config, path: Path | None = None) -> Path:
+    refuse_if_managed()
     path = path or config_path()
     text = _render(cfg)  # before touching anything
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

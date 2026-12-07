@@ -1,4 +1,4 @@
-"""Command line: ``serve`` (the MCP server, stdio), ``setup``, ``repin``, ``status``.
+"""Command line: ``serve`` (the MCP server, stdio), ``setup``, ``repin``, ``pin``, ``status``.
 
 This is the read-only build's command line. The full build reuses it and passes a ``Build`` with its
 differences (the mode question in setup, the triage server, the ``mode`` command); this module never
@@ -8,29 +8,37 @@ imports the full build.
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
+import os
+import ssl
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import __version__, keychain
+from . import __version__, credentials, keychain
 from .config import (
+    CREDENTIAL_SOURCES,
     DEFAULT_HOST,
     DEFAULT_PORT,
     Config,
     ConfigError,
     cert_path,
     check_writable,
+    config_dir,
     config_path,
     load_config,
+    managed,
     prog,
+    read_pinned_cert,
+    refuse_if_managed,
     require_loopback,
     save_config,
     set_prog,
 )
-from .tls import fetch_presented_cert, fingerprint_pem
+from .tls import fetch_presented_cert, fingerprint_pem, pinned_context
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -52,7 +60,7 @@ def _read_only_server(cfg: Config | None, pem: str | None, problem: str | None) 
         logging.getLogger(__name__).warning(
             "config enables triage mode; this read-only build has no write tools and ignores [triage]"
         )
-    mailer = Mailer(cfg, pem, keychain.get_password)
+    mailer = Mailer(cfg, pem, credentials.provider(cfg))
     logging.getLogger(__name__).info("starting in read-only mode")
     return build_server(lambda: mailer, name=prog())
 
@@ -143,6 +151,7 @@ def _commit(cfg: Config, pem: str) -> None:
     save_config replaces the file atomically, so on failure the old config is still intact; only the
     certificate (written first) needs rolling back.
     """
+    refuse_if_managed()
     old_pem = cert_path().read_text(encoding="ascii") if cert_path().exists() else None
     _write_pem(pem)
     try:
@@ -159,9 +168,125 @@ def _commit(cfg: Config, pem: str) -> None:
     print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()}")
 
 
-def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
-    if not sys.stdin.isatty():
-        _err("setup is interactive; run it in a terminal.")
+def _pem_from_file(path: str) -> tuple[str, str]:
+    """A pinned certificate from a file (Bridge's `cert export`): exactly one certificate, no private key.
+
+    Returns the certificate re-encoded as canonical PEM, after checking it loads as a trust anchor."""
+    try:
+        text = Path(path).read_text(encoding="ascii")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not a PEM file (a DER certificate? export it as PEM)") from None
+    if "PRIVATE KEY" in text:
+        raise ConfigError(f"{path} contains a private key; pin only the certificate (cert.pem) and delete key.pem")
+    if text.count("-----BEGIN CERTIFICATE-----") != 1:
+        raise ConfigError(f"{path} must contain exactly one PEM certificate")
+    try:
+        start = text.index("-----BEGIN CERTIFICATE-----")
+        pem = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(text[start:]))
+        pinned_context(pem)  # loads it as the only trust anchor: refuses anything that isn't a certificate
+    except (ValueError, ssl.SSLError):
+        raise ConfigError(f"{path} does not hold a valid certificate") from None
+    return pem, fingerprint_pem(pem)
+
+
+def _confirm_pem(pem_fp: tuple[str, str], old_fingerprint: str | None, assume_yes: bool) -> tuple[str, str] | None:
+    pem, fp = pem_fp
+    print(f"Certificate SHA-256 fingerprint:\n  {fp}")
+    if old_fingerprint and old_fingerprint != fp:
+        print(f"Previously pinned:\n  {old_fingerprint}")
+    if assume_yes or _yes("Trust and pin this certificate?", default=True):
+        return pem, fp
+    return None
+
+
+def _choose_credentials(args: argparse.Namespace, existing: Config | None) -> tuple[str, str | None]:
+    """The credential source (and file) for setup; returns (source, file) and stores nothing yet."""
+    current = existing.credential_source if existing else None
+    source = args.credential_source or current or credentials.default_source()
+    if args.credential_source is None and credentials.default_source() is None and not args.non_interactive:
+        default = current if current in ("file", "systemd-credential") else "file"
+        answer = _ask("Where does the Bridge password come from? file or systemd-credential", default)
+        source = answer if answer in ("file", "systemd-credential") else None
+    if source is None:
+        raise ConfigError(
+            "the credential source must be file or systemd-credential on this system (--credential-source)"
+        )
+    if source == "macos-keychain" and sys.platform != "darwin":
+        raise ConfigError("the macOS Keychain is only available on macOS; use file or systemd-credential")
+    if args.credential_file is not None and source != "file":
+        raise ConfigError("--credential-file is only used with --credential-source file")
+    cred_file = None
+    if source == "file":
+        default_file = (existing.credential_file if existing else None) or str(config_dir() / "bridge-password")
+        cred_file = args.credential_file or (
+            default_file if args.non_interactive else _ask("Password file", default_file)
+        )
+        if not Path(cred_file).is_absolute():
+            raise ConfigError("the password file path must be absolute")
+    return source, cred_file
+
+
+def _store_password(args: argparse.Namespace, source: str, cred_file: str | None, username: str) -> bool:
+    """Interactive setup: store the password where that is this program's job. True if one was stored."""
+    if args.non_interactive:
+        return False
+    if source == "file":
+        assert cred_file is not None
+        path = Path(cred_file)
+        exists = os.path.lexists(path)
+        if exists and not _yes(f"{path} exists. Replace the password in it?", default=False):
+            return False
+        print(
+            "\nType the Bridge password (the one Bridge shows, NOT your Proton password). It is written to "
+            f"{path} with mode 0600 and never shown."
+        )
+        first = getpass.getpass("Bridge password: ")
+        if not first or getpass.getpass("Again: ") != first:
+            raise ConfigError("the passwords were empty or did not match; nothing was written")
+        credentials.write_file(path, first, replace=exists)
+        return True
+    if source == "macos-keychain":
+        if keychain.has_password(username) and not _yes(
+            "A Bridge password for this username is already in the Keychain. Replace it?", default=False
+        ):
+            return False
+        print(
+            "\nNext, macOS's `security` tool asks for the Bridge password (the one Bridge shows, NOT your Proton "
+            "password). It goes straight into your login Keychain; this program never sees it while storing."
+        )
+        keychain.store_password_interactively(username)
+        return True
+    print(
+        "\nThe password comes from the systemd credential "
+        f"{credentials.SYSTEMD_CREDENTIAL!r}; create it yourself, in your own terminal (never through an agent):\n"
+        "  sudo -v   # first, so sudo doesn't prompt while the password prompt is open\n"
+        f"  systemd-ask-password -n | sudo systemd-creds encrypt --with-key=host "
+        f"--name={credentials.SYSTEMD_CREDENTIAL} - /etc/credstore.encrypted/{credentials.SYSTEMD_CREDENTIAL}"
+    )
+    return False
+
+
+def _port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        raise ConfigError(f"port {value!r} is not a number") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"port {port} out of range")
+    return port
+
+
+def _port_arg(value: str) -> int:
+    try:
+        return _port(value)
+    except ConfigError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
+    refuse_if_managed()
+    if not args.non_interactive and not sys.stdin.isatty():
+        _err("setup is interactive; run it in a terminal (or pass --non-interactive with the settings).")
         return 2
     try:
         existing: Config | None = load_config()
@@ -176,40 +301,47 @@ def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
             _err(f"warning: {e}; setup replaces the [triage] settings.")
             existing = replace(existing, triage={})
         try:
-            check_writable(existing)  # before any prompt: never fail after the Keychain step
+            check_writable(existing)  # before any prompt: never fail after the password step
         except ConfigError as e:
             _err(f"The existing config can't be written back unchanged ({e}). Fix {config_path()} first.")
             return 1
 
     print(f"{prog()} {__version__} setup\n")
-    print("You need Proton Mail Bridge running and its IMAP settings at hand:")
-    print("Bridge > your account > Mailbox details (or 'Configure email client').\n")
     host = DEFAULT_HOST
-    port = int(_ask("Bridge IMAP port", str(existing.port if existing else DEFAULT_PORT)))
+    if args.non_interactive:
+        if not args.username or not args.cert_file:
+            raise ConfigError("--non-interactive needs --username and --cert-file")
+        port = args.port if args.port is not None else (existing.port if existing else DEFAULT_PORT)
+    else:
+        print("You need Proton Mail Bridge running and its IMAP settings at hand:")
+        print("Bridge > your account > Mailbox details (or 'Configure email client').\n")
+        port = (
+            args.port
+            if args.port is not None
+            else _port(_ask("Bridge IMAP port", str(existing.port if existing else DEFAULT_PORT)))
+        )
     require_loopback(host)
 
-    pinned = _pin(host, port, existing.cert_fingerprint if existing else None)
+    old_fp = existing.cert_fingerprint if existing else None
+    if args.cert_file:
+        pinned = _confirm_pem(_pem_from_file(args.cert_file), old_fp, args.non_interactive or args.yes)
+    else:
+        pinned = _pin(host, port, old_fp)
     if pinned is None:
         _err("Not pinned; setup stopped. Nothing was changed.")
         return 1
     pem, fp = pinned
 
-    username = _ask("Bridge IMAP username (usually your Proton address)", existing.username if existing else "")
+    username = args.username or _ask(
+        "Bridge IMAP username (usually your Proton address)", existing.username if existing else ""
+    )
     if not username:
         _err("A username is required.")
         return 1
+    source, cred_file = _choose_credentials(args, existing)
+    stored = _store_password(args, source, cred_file, username)
 
-    replace_pw = True
-    if keychain.has_password(username):
-        replace_pw = _yes("A Bridge password for this username is already in the Keychain. Replace it?", default=False)
-    if replace_pw:
-        print(
-            "\nNext, macOS's `security` tool asks for the Bridge password (the one Bridge shows, NOT your Proton "
-            "password). It goes straight into your login Keychain; this program never sees it while storing."
-        )
-        keychain.store_password_interactively(username)
-
-    if build.choose_triage is not None:
+    if build.choose_triage is not None and not args.non_interactive:
         triage = dict(build.choose_triage(existing))
     else:
         triage = dict(existing.triage) if existing else {}
@@ -221,14 +353,26 @@ def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
         max_results=existing.max_results if existing else Config.max_results,
         max_body_chars=existing.max_body_chars if existing else Config.max_body_chars,
         cert_fingerprint=fp,
+        credential_source=None if source == credentials.default_source() and not args.credential_source else source,
+        credential_file=cred_file,
     )
-    # Test the new settings before they replace a working configuration.
-    print("\nTesting the connection (read-only)...")
-    if _check(cfg, pem) != 0:
-        _err(
-            "The config and certificate were not saved (a replaced Keychain password was). Check the Bridge username/password and run setup again."
+    if args.no_check:
+        print("\nSkipping the connection test (--no-check).")
+    elif source == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
+        print(
+            "\nSkipping the connection test: the systemd credential exists only inside the service. Check it there "
+            f"with `{prog()} status --check` (for example with systemd-run and the same LoadCredential setting)."
         )
-        return 1
+    else:
+        # Test the new settings before they replace a working configuration.
+        print("\nTesting the connection (read-only)...")
+        if _check(cfg, pem) != 0:
+            kept = " (the password you just stored was kept)" if stored else ""
+            _err(
+                f"The config and certificate were not saved{kept}. Check the Bridge username and password and run "
+                "setup again."
+            )
+            return 1
     _commit(cfg, pem)
     print("\nDone. Restart Claude Desktop (Claude Code picks it up in new sessions).")
     return 0
@@ -236,6 +380,7 @@ def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
 
 def cmd_repin(_: argparse.Namespace) -> int:
     try:
+        refuse_if_managed()
         cfg = load_config()
         check_writable(cfg)  # before the prompt
     except ConfigError as e:
@@ -253,12 +398,34 @@ def cmd_repin(_: argparse.Namespace) -> int:
     return _check(replace(cfg, cert_fingerprint=fp))
 
 
+def cmd_pin(args: argparse.Namespace) -> int:
+    """Pin a certificate from a file (Bridge's `cert export`), e.g. on a headless server."""
+    refuse_if_managed()
+    cfg = load_config()
+    check_writable(cfg)
+    pinned = _confirm_pem(_pem_from_file(args.from_file), cfg.cert_fingerprint, args.yes)
+    if pinned is None:
+        _err("Not changed.")
+        return 1
+    pem, fp = pinned
+    new = replace(cfg, cert_fingerprint=fp)
+    if args.no_check:
+        pass
+    elif credentials.source_of(cfg) == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
+        print("Skipping the login test: the systemd credential exists only inside the service.")
+    elif _check(new, pem) != 0:  # test before replacing a working pin
+        _err("Not changed: the login test with this certificate failed (use --no-check to pin without it).")
+        return 1
+    _commit(new, pem)
+    return 0
+
+
 def _check(cfg: Config, pem: str | None = None) -> int:
     from .client import Session
 
     try:
-        pem = pem if pem is not None else cert_path().read_text(encoding="ascii")
-        with Session(cfg, pem, keychain.get_password) as s:
+        pem = pem if pem is not None else read_pinned_cert()
+        with Session(cfg, pem, credentials.provider(cfg)) as s:
             folders = [f for f in s.folders() if f.selectable]
         print(f"OK: logged in to Bridge over pinned TLS; {len(folders)} folders and labels visible.")
         return 0
@@ -282,15 +449,23 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
         print(line)
     print(f"bridge:    {cfg.host}:{cfg.port} (STARTTLS)")
     print(f"username:  {cfg.username}")
+    if managed():
+        print("managed:   yes (config and certificate maintained by the administrator)")
     pem_file = cert_path()
-    if pem_file.exists():
-        fp = fingerprint_pem(pem_file.read_text(encoding="ascii"))
+    try:
+        fp = fingerprint_pem(read_pinned_cert())
+    except FileNotFoundError:
+        print("cert:      not pinned; run setup")
+        if managed():
+            return 1
+    except (ConfigError, OSError, ValueError) as e:
+        print(f"cert:      {pem_file}: {e}")
+        return 1
+    else:
         state = "matches config" if fp == cfg.cert_fingerprint else "DOES NOT MATCH config; run repin"
         print(f"cert:      {pem_file} ({state})")
         print(f"           {fp}")
-    else:
-        print("cert:      not pinned; run setup")
-    print(f"keychain:  {'password stored' if keychain.has_password(cfg.username) else 'no password stored; run setup'}")
+    print(f"password:  {credentials.describe(cfg)}")
     for line in build.status_tail(cfg):
         print(line)
     if args.check:
@@ -298,20 +473,38 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     return 0
 
 
+def _configure_logging() -> None:
+    """stderr only (stdout is the protocol). Ours at INFO; everything else, including the MCP SDK (which logs
+    exception text at INFO), at WARNING. Nothing of ours logs message content or server responses."""
+    logging.basicConfig(
+        level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s", force=True
+    )
+    logging.getLogger().setLevel(logging.WARNING)
+    logging.getLogger("proton_bridge_mcp").setLevel(logging.INFO)  # (the full build raises its own logger too)
+
+
 def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    _configure_logging()
     log = logging.getLogger(__name__)
     try:
         cfg = load_config()
         build.validate(cfg)
-        pem = cert_path().read_text(encoding="ascii")
+        credentials.source_of(cfg)
+        pem = read_pinned_cert()
+        server = build.make_server(cfg, pem, None)
     except (ConfigError, OSError) as e:
+        if os.environ.get("PROTON_BRIDGE_MCP_MANAGED", "") not in ("", "0"):
+            # A managed service with a bad or unsafe config must not start at all (fail closed, visibly).
+            log.error("managed mode: refusing to start: %s", e)
+            return 1
         # Start anyway (read-only tools only), so Claude shows the server and each call explains what to do.
         problem = f"{prog()} is not set up yet ({e}). Ask the user to run `{prog()} setup` in a terminal."
         log.warning("%s", problem)
-        build.make_server(None, None, problem).run("stdio")
-        return 0
-    build.make_server(cfg, pem, None).run("stdio")
+        server = build.make_server(None, None, problem)
+    try:
+        server.run("stdio")
+    except* (EOFError, BrokenPipeError, ConnectionResetError):  # the client went away: a normal end
+        pass
     return 0
 
 
@@ -321,10 +514,24 @@ def main(argv: list[str] | None = None, build: Build = READ_ONLY) -> int:
     parser.add_argument("--version", action="version", version=f"{build.prog} {__version__}")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run the MCP server on stdio (what Claude launches)").set_defaults(func=cmd_serve)
-    sub.add_parser("setup", help=build.setup_help).set_defaults(func=cmd_setup)
+    p_setup = sub.add_parser("setup", help=build.setup_help)
+    p_setup.add_argument("--non-interactive", action="store_true", help="no prompts; needs --username and --cert-file")
+    p_setup.add_argument("--username", help="the Bridge IMAP username")
+    p_setup.add_argument("--port", type=_port_arg, help="Bridge's IMAP port (from Bridge's `info`)")
+    p_setup.add_argument("--cert-file", help="pin this certificate (Bridge's `cert export`) instead of reading it")
+    p_setup.add_argument("--credential-source", choices=CREDENTIAL_SOURCES)
+    p_setup.add_argument("--credential-file", help="absolute path of the password file (credential source file)")
+    p_setup.add_argument("--yes", action="store_true", help="trust the certificate from --cert-file without asking")
+    p_setup.add_argument("--no-check", action="store_true", help="don't log in to test (e.g. Bridge not running)")
+    p_setup.set_defaults(func=cmd_setup)
     sub.add_parser(
         "repin", help="interactive: pin Bridge's certificate again after Bridge regenerated it"
     ).set_defaults(func=cmd_repin)
+    p_pin = sub.add_parser("pin", help="pin a certificate from a file (Bridge's `cert export`)")
+    p_pin.add_argument("--from-file", required=True, help="the exported certificate (cert.pem, not key.pem)")
+    p_pin.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p_pin.add_argument("--no-check", action="store_true", help="don't log in to test")
+    p_pin.set_defaults(func=cmd_pin)
     p_status = sub.add_parser("status", help="show configuration and stored state (no secrets)")
     p_status.add_argument("--check", action="store_true", help="also log in to Bridge (read-only) to test")
     p_status.set_defaults(func=cmd_status)
@@ -340,6 +547,6 @@ def main(argv: list[str] | None = None, build: Build = READ_ONLY) -> int:
     except (KeyboardInterrupt, EOFError):
         _err("\naborted")
         return 130
-    except (ConfigError, keychain.KeychainError, ConnectionError, OSError) as e:
+    except (ConfigError, credentials.CredentialError, keychain.KeychainError, ConnectionError, OSError) as e:
         _err(f"error: {e}")
         return 1

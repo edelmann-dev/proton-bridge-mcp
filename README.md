@@ -15,7 +15,8 @@ only if you opt in, do a few reversible "triage" actions.
 - **Impossible in any mode:** sending mail (there is no SMTP code), permanent deletion, emptying
   folders, creating/renaming/deleting folders or labels, and `APPEND` (drafts). Enforced by an
   allowlist of IMAP commands, with tests.
-- Loopback only, TLS pinned to Bridge's own certificate, password in the macOS Keychain.
+- Loopback only, TLS pinned to Bridge's own certificate, password in the macOS Keychain (or, on Linux, a systemd
+  credential or an owner-only file).
 - **Two builds.** `proton-bridge-mcp` is the full build (read-only by default, triage opt-in).
   `proton-bridge-mcp-readonly` contains **no write code at all**: no setting of this program can enable writes.
   See [Builds and modes](#builds-and-modes).
@@ -109,8 +110,34 @@ It will:
 4. full build only: ask whether to enable **triage mode** (default: no);
 5. log in once (read-only) to check everything works.
 
-Other commands: `status [--check]` (show config, pin, Keychain state; `--check` logs in), `repin`, and in the full
-build `mode read-only|triage`.
+Other commands: `status [--check]` (show config, pin, password source; `--check` logs in), `repin` (read
+Bridge's certificate again), `pin --from-file cert.pem` (pin a certificate exported with Bridge's `cert export`;
+pin only `cert.pem`, delete `key.pem`), and in the full build `mode read-only|triage`.
+
+**Where the password comes from** (`credential_source` in the config):
+
+| Source | Where | Notes |
+|---|---|---|
+| `macos-keychain` | your login Keychain, through `/usr/bin/security` | the default on macOS |
+| `systemd-credential` | `$CREDENTIALS_DIRECTORY/proton-bridge-password` | for system services: a unit with `LoadCredentialEncrypted=proton-bridge-password:…` |
+| `file` | `credential_file`, an absolute path | a regular file (no symlink), owned by you with mode 0600 or 0400, or owned by root with no access for others; `setup` can create it |
+
+On Linux there is no default: without a configured source the server refuses to log in. There is no "run a command
+to get the password" source on purpose: a config that can run commands would let whoever edits it run code.
+
+On a server without a terminal session for prompts, run setup without them:
+
+```sh
+proton-bridge-mcp-readonly setup --non-interactive --username you@proton.me --port 1143 \
+  --cert-file cert.pem --credential-source file --credential-file /home/you/.config/proton-bridge-mcp/bridge-password
+```
+
+**Managed mode** (for system services): with `PROTON_BRIDGE_MCP_MANAGED=1` and a fixed, absolute
+`PROTON_BRIDGE_MCP_CONFIG_DIR`, `serve` exits with an error unless that directory, `config.toml` and the pinned
+certificate are owned by root, not writable by group or others, and not symlinks; it refuses to run as root; and
+`setup`, `repin`, `pin` and `mode` refuse to write. Keep every parent directory of the config directory root-owned
+too (for example `/etc/proton-bridge-mcp`). The service can read its settings but can't change where it sends the
+password. Any other value than `1` or `0` for `PROTON_BRIDGE_MCP_MANAGED` is refused.
 
 Config lives in `~/Library/Application Support/proton-bridge-mcp/config.toml` (no secrets; shared by both
 builds), the pinned certificate next to it, the full build's audit log in
@@ -328,7 +355,7 @@ The full threat model, with what each kind of adversary can and can't do, is in
 - **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers; Unicode
   control and format characters (bidi, zero-width, ...) are stripped from headers and attachment names. Text hidden in HTML with CSS is not
   removed, and plain-text bodies are returned as written.
-- **Loopback only, TLS pinned** to Bridge's own certificate; **password in the macOS Keychain**, never in config,
+- **Loopback only, TLS pinned** to Bridge's own certificate; **password from the macOS Keychain, a systemd credential or an owner-only file**, never in config,
   arguments, environment or logs; logs go to stderr only.
 - **Limits of all this**: read-only is a property of this server, not of your machine. Anything that gets the Bridge
   password (a shell running as you, for example) has full access. Everything an agent reads goes to its model

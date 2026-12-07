@@ -12,14 +12,24 @@ import logging
 from typing import TYPE_CHECKING
 
 from proton_bridge_mcp import cli as base
-from proton_bridge_mcp import keychain
-from proton_bridge_mcp.config import Config, ConfigError, audit_log_path, load_config, save_config
+from proton_bridge_mcp import credentials
+from proton_bridge_mcp.config import (
+    Config,
+    ConfigError,
+    audit_log_path,
+    load_config,
+    refuse_if_managed,
+    save_config,
+)
 
 from .audit import AuditLog
 from .settings import Mode, mode_of, with_mode
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
+
+# Like the read-only build's own logger: INFO, while third-party loggers stay at WARNING (see _configure_logging).
+logging.getLogger("proton_bridge_mcp_triage").setLevel(logging.INFO)
 
 
 def _choose_triage(existing: Config | None) -> dict[str, object]:
@@ -45,13 +55,14 @@ def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServ
     from .server import build_server
     from .tools import TriageMailer
 
-    mailer = TriageMailer(cfg, pem, keychain.get_password, audit=AuditLog())
+    mailer = TriageMailer(cfg, pem, credentials.provider(cfg), audit=AuditLog())
     logging.getLogger(__name__).info("starting in triage mode (write tools registered)")
     return build_server(lambda: mailer, Mode.TRIAGE)
 
 
 def cmd_mode(args: argparse.Namespace) -> int:
     try:
+        refuse_if_managed()
         cfg = load_config()
         mode_of(cfg)  # refuse to rewrite a [triage] table that is invalid
     except ConfigError as e:

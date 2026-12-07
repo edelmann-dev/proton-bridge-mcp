@@ -19,6 +19,7 @@ READ_ONLY_FILES = {
     "client.py",
     "config.py",
     "content.py",
+    "credentials.py",
     "guard.py",
     "imap_text.py",
     "keychain.py",

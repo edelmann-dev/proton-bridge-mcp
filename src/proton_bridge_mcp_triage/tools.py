@@ -98,7 +98,7 @@ class TriageMailer(Mailer):
                 if not b.wrote:
                     raise  # nothing was changed: report the error as is
                 err = _err(e)
-                log.warning("%s stopped after a write: %s", tool, err)
+                log.warning("%s stopped after a write: %s", tool, type(e).__name__)  # no server text in logs
                 if b.inflight is not None:
                     b.results.append(b.inflight(err))
                 b.results += [finish(err) for finish in b.awaiting.values()]

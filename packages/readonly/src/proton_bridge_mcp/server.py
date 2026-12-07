@@ -18,6 +18,7 @@ from pydantic import Field
 from . import __version__
 from .client import MailError
 from .config import HARD_MAX_BODY_CHARS, HARD_MAX_RESULTS, ConfigError, prog
+from .credentials import CredentialError
 from .guard import CommandRefused
 from .keychain import KeychainError
 from .tls import TLSPinError
@@ -52,7 +53,10 @@ def user_error(e: BaseException) -> str:
     if isinstance(e, imaplib.IMAP4.error):
         msg = str(e)
         if "LOGIN" in msg.upper() or "AUTH" in msg.upper():
-            return f"Bridge rejected the login. Run `{prog()} setup` to store the current Bridge password."
+            return (
+                "Bridge rejected the login: the Bridge password from the configured source is wrong or outdated "
+                f"(`{prog()} status` shows the source; for the macOS Keychain, `{prog()} setup` stores a new one)."
+            )
         return f"IMAP error: {msg}"
     return str(e)
 
@@ -60,14 +64,30 @@ def user_error(e: BaseException) -> str:
 async def run_tool[T](fn: Callable[[], T]) -> T:
     try:
         return await anyio.to_thread.run_sync(fn)
-    except (MailError, CommandRefused, KeychainError, TLSPinError, ConfigError, OSError, imaplib.IMAP4.error) as e:
+    except (
+        MailError,
+        CommandRefused,
+        CredentialError,
+        KeychainError,
+        TLSPinError,
+        ConfigError,
+        OSError,
+        imaplib.IMAP4.error,
+    ) as e:
         log.info("tool error: %s", type(e).__name__)
         raise ToolError(user_error(e)) from None
+    except Exception as e:  # noqa: BLE001 - deliberately last: nothing unexpected may reach the SDK unfiltered
+        # Anything unexpected: log only the type (its text could quote server responses) and answer generically.
+        log.error("unexpected tool error: %s", type(e).__name__)
+        raise ToolError(
+            f"internal error ({type(e).__name__}). If this was a write tool, check what changed (audit log, search) "
+            "before retrying."
+        ) from None
 
 
 def build_server(mailer_factory: Callable[[], Mailer], *, name: str = "proton-bridge-mcp-readonly") -> MCPServer:
     """Build the server with the three read tools."""
-    mcp = MCPServer(name, version=__version__, instructions=INSTRUCTIONS)
+    mcp = MCPServer(name, version=__version__, instructions=INSTRUCTIONS, log_level="WARNING")
 
     # ------------------------------------------------------------------ read
 
