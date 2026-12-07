@@ -156,7 +156,11 @@ def write_file(path: Path, password: str, *, replace: bool = False) -> None:
         raise CredentialError(f"{tmp} exists (left over from an interrupted setup?); remove it and try again") from None
     try:
         try:
-            data = (password + "\n").encode("utf-8")
+            data = password.encode("utf-8")
+            if len(data) > MAX_BYTES:
+                raise CredentialError(f"the password is longer than {MAX_BYTES} bytes")
+            if len(data) < MAX_BYTES:  # the newline is optional; keep the file within what read_file accepts
+                data += b"\n"
             while data:
                 written = os.write(fd, data)
                 if written <= 0:

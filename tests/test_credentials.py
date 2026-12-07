@@ -639,3 +639,101 @@ def test_a_non_ascii_pinned_certificate_is_a_config_error(tmp_path, monkeypatch)
     (tmp_path / "bridge-cert.pem").write_bytes(b"\xff\xfe")
     with pytest.raises(ConfigError, match="ASCII PEM"):
         config_mod.read_pinned_cert()
+
+
+# -- CodeRabbit review on the PR ---------------------------------------------------------------------------------
+
+
+def test_pin_refuses_a_pem_with_bytes_after_the_certificate(bridge, tmp_path, monkeypatch):
+    import base64
+    import ssl as ssl_mod
+
+    from proton_bridge_mcp import cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    save_config(Config(username="u", cert_fingerprint="OLD"))
+    der = ssl_mod.PEM_cert_to_DER_cert(bridge.cert_pem.decode()) + b"\x00extra"
+    body = base64.encodebytes(der).decode()
+    padded = tmp_path / "padded.pem"
+    padded.write_text(f"-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n")
+    assert cli.main(["pin", "--from-file", str(padded), "--yes", "--no-check"]) == 1
+    assert load_config().cert_fingerprint == "OLD"
+
+
+@pytest.mark.parametrize("target", ["config.toml", "bridge-cert.pem", "bridge-cert.tmp"])
+def test_setup_refuses_a_password_file_at_its_own_output_paths(bridge, tmp_path, monkeypatch, capsys, target):
+    from proton_bridge_mcp import cli
+
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(cfg_dir))
+    argv = ["setup", "--non-interactive", "--username", "u", "--cert-file", str(_cert_file(bridge, tmp_path))]
+    argv += ["--credential-source", "file", "--credential-file", str(cfg_dir / target), "--no-check"]
+    assert cli.main(argv) == 1
+    assert "must not be the config file or the pinned certificate" in capsys.readouterr().err
+
+
+def test_non_interactive_setup_never_replaces_an_unreadable_config(bridge, tmp_path, monkeypatch):
+    from proton_bridge_mcp import cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text("this is = not [valid toml\n")
+    before = (tmp_path / "config.toml").read_bytes()
+    argv = ["setup", "--non-interactive", "--username", "u", "--cert-file", str(_cert_file(bridge, tmp_path))]
+    assert cli.main([*argv, "--credential-source", "systemd-credential", "--no-check"]) == 1
+    assert (tmp_path / "config.toml").read_bytes() == before
+
+
+def test_systemd_pin_outside_the_unit_needs_no_check_to_replace_a_pin(bridge, tmp_path, monkeypatch):
+    from proton_bridge_mcp import cli
+
+    other = FakeBridge().start()
+    try:
+        monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+        good = fingerprint_pem(bridge.cert_pem.decode())
+        save_config(Config(username="u", cert_fingerprint=good, credential_source="systemd-credential"))
+        new = tmp_path / "new.pem"
+        new.write_bytes(other.cert_pem)
+        assert cli.main(["pin", "--from-file", str(new), "--yes"]) == 1
+        assert load_config().cert_fingerprint == good
+        assert cli.main(["pin", "--from-file", str(new), "--yes", "--no-check"]) == 0
+        assert load_config().cert_fingerprint == fingerprint_pem(other.cert_pem.decode())
+    finally:
+        other.stop()
+
+
+@pytest.mark.parametrize("bad", ["not a certificate", "mismatch"])
+def test_serve_checks_the_pinned_certificate_before_starting(bridge, tmp_path, monkeypatch, bad):
+    from proton_bridge_mcp import cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    save_config(
+        Config(
+            username="u",
+            cert_fingerprint=fingerprint_pem(bridge.cert_pem.decode()),
+            credential_source="file",
+            credential_file="/x/pw",
+        )
+    )
+    other = FakeBridge() if bad == "mismatch" else None
+    (tmp_path / "bridge-cert.pem").write_bytes(other.cert_pem if other else b"not a certificate\n")
+    problems: list[str | None] = []
+
+    class Server:
+        def run(self, transport: str) -> None:
+            pass
+
+    def make(cfg, pem, problem):
+        problems.append(problem)
+        return Server()
+
+    assert cli.main(["serve"], cli.Build(make_server=make)) == 0
+    assert problems and problems[0] is not None and "repin" in problems[0]
+
+
+def test_write_file_keeps_a_maximum_length_password_readable(tmp_path):
+    p = tmp_path / "bridge-password"
+    credentials.write_file(p, "x" * credentials.MAX_BYTES)
+    assert credentials.read_file(p) == "x" * credentials.MAX_BYTES
+    with pytest.raises(CredentialError, match="longer than"):
+        credentials.write_file(tmp_path / "too-long", "x" * (credentials.MAX_BYTES + 1))

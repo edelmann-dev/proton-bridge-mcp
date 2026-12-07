@@ -120,12 +120,13 @@ pin only `cert.pem`, delete `key.pem`), and in the full build `mode read-only|tr
 |---|---|---|
 | `macos-keychain` | your login Keychain, through `/usr/bin/security` | the default on macOS |
 | `systemd-credential` | `$CREDENTIALS_DIRECTORY/proton-bridge-password` | for system services: a unit with `LoadCredentialEncrypted=proton-bridge-password:…` |
-| `file` | `credential_file`, an absolute path | a regular file (no symlink), owned by you with mode 0600 or 0400, or owned by root with no access for others; `setup` can create it |
+| `file` | `credential_file`, an absolute path | a regular file (no symlink), owned by you with mode 0600 or 0400, or owned by root with no access for others; interactive `setup` can create it |
 
 On Linux there is no default: without a configured source the server refuses to log in. There is no "run a command
 to get the password" source on purpose: a config that can run commands would let whoever edits it run code.
 
-On a server without a terminal session for prompts, run setup without them:
+On a server without a terminal session for prompts, run setup without them. With the `file` source, create the
+password file first (it must already hold the Bridge password and follow the rules above):
 
 ```sh
 proton-bridge-mcp-readonly setup --non-interactive --username you@proton.me --port 1143 \

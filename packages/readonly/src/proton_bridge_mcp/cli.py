@@ -38,7 +38,7 @@ from .config import (
     save_config,
     set_prog,
 )
-from .tls import fetch_presented_cert, fingerprint_pem, pinned_context
+from .tls import TLSPinError, fetch_presented_cert, fingerprint_pem, pinned_context
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -182,11 +182,26 @@ def _pem_from_file(path: str) -> tuple[str, str]:
         raise ConfigError(f"{path} must contain exactly one PEM certificate")
     try:
         start = text.index("-----BEGIN CERTIFICATE-----")
-        pem = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(text[start:]))
+        der = ssl.PEM_cert_to_DER_cert(text[start:])
+        if _der_length(der) != len(der):  # bytes after the certificate would change the fingerprint we pin
+            raise ValueError("trailing data")
+        pem = ssl.DER_cert_to_PEM_cert(der)
         pinned_context(pem)  # loads it as the only trust anchor: refuses anything that isn't a certificate
-    except (ValueError, ssl.SSLError):
+    except (ValueError, ssl.SSLError, TLSPinError):
         raise ConfigError(f"{path} does not hold a valid certificate") from None
     return pem, fingerprint_pem(pem)
+
+
+def _der_length(der: bytes) -> int:
+    """Total length of the DER SEQUENCE at the start of ``der`` (a certificate is one SEQUENCE)."""
+    if len(der) < 2 or der[0] != 0x30:
+        raise ValueError("not a DER SEQUENCE")
+    if der[1] < 0x80:
+        return 2 + der[1]
+    n = der[1] & 0x7F
+    if n == 0 or n > 4 or len(der) < 2 + n:
+        raise ValueError("bad DER length")
+    return 2 + n + int.from_bytes(der[2 : 2 + n], "big")
 
 
 def _confirm_pem(pem_fp: tuple[str, str], old_fingerprint: str | None, assume_yes: bool) -> tuple[str, str] | None:
@@ -223,6 +238,10 @@ def _choose_credentials(args: argparse.Namespace, existing: Config | None) -> tu
         )
         if not Path(cred_file).is_absolute():
             raise ConfigError("the password file path must be absolute")
+        ours = {config_path(), cert_path()}
+        ours |= {p.with_suffix(".tmp") for p in ours}
+        if os.path.realpath(cred_file) in {os.path.realpath(p) for p in ours}:
+            raise ConfigError("the password file must not be the config file or the pinned certificate")
     return source, cred_file
 
 
@@ -293,6 +312,9 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     except ConfigError as e:
         existing = None
         if config_path().exists():
+            if args.non_interactive:  # never replace a config unattended just because it can't be read
+                _err(f"The existing config can't be read ({e}). Fix or remove {config_path()} first.")
+                return 1
             _err(f"warning: the existing config can't be read ({e}); setup will write a new one.")
     if existing is not None:
         try:
@@ -359,6 +381,12 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     if args.no_check:
         print("\nSkipping the connection test (--no-check).")
     elif source == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
+        if old_fp and old_fp != fp:  # replacing a pin that may work: only when asked for explicitly
+            _err(
+                "The login test can't run here (the systemd credential exists only inside the service), and this "
+                "would replace the pinned certificate untested. Pass --no-check to do that."
+            )
+            return 1
         print(
             "\nSkipping the connection test: the systemd credential exists only inside the service. Check it there "
             f"with `{prog()} status --check` (for example with systemd-run and the same LoadCredential setting)."
@@ -412,7 +440,12 @@ def cmd_pin(args: argparse.Namespace) -> int:
     if args.no_check:
         pass
     elif credentials.source_of(cfg) == "systemd-credential" and not os.environ.get("CREDENTIALS_DIRECTORY"):
-        print("Skipping the login test: the systemd credential exists only inside the service.")
+        if cfg.cert_fingerprint and cfg.cert_fingerprint != fp:
+            _err(
+                "Not changed: the login test can't run here (the systemd credential exists only inside the service). "
+                "Pass --no-check to replace the pinned certificate untested."
+            )
+            return 1
     elif _check(new, pem) != 0:  # test before replacing a working pin
         _err("Not changed: the login test with this certificate failed (use --no-check to pin without it).")
         return 1
@@ -473,6 +506,19 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     return 0
 
 
+def _check_pin(cfg: Config, pem: str) -> None:
+    """The pinned certificate loads as a trust anchor and matches the fingerprint in the config."""
+    try:
+        pinned_context(pem)
+        fp = fingerprint_pem(pem)
+    except (ValueError, ssl.SSLError, TLSPinError):
+        raise ConfigError(
+            f"the pinned certificate {cert_path()} is not a valid certificate; run `{prog()} repin`"
+        ) from None
+    if fp != cfg.cert_fingerprint:
+        raise ConfigError(f"the pinned certificate does not match cert_fingerprint in the config; run `{prog()} repin`")
+
+
 def _configure_logging() -> None:
     """stderr only (stdout is the protocol). Ours at INFO; everything else, including the MCP SDK (which logs
     exception text at INFO), at WARNING. Nothing of ours logs message content or server responses."""
@@ -491,6 +537,7 @@ def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
         build.validate(cfg)
         credentials.source_of(cfg)
         pem = read_pinned_cert()
+        _check_pin(cfg, pem)
         server = build.make_server(cfg, pem, None)
     except (ConfigError, OSError) as e:
         if os.environ.get("PROTON_BRIDGE_MCP_MANAGED", "") not in ("", "0"):
