@@ -13,8 +13,8 @@ class ProtonBridgeMcp < Formula
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
   url "file://#{Tap.fetch("edelmann-dev/proton-bridge-mcp").path}",
       using: :git,
-      tag:   "v0.1.2"
-  version "0.1.2"
+      tag:   "v0.1.3"
+  version "0.1.3"
   license "MIT"
 
   depends_on "uv" => :build
