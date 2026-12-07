@@ -12,7 +12,7 @@ from typing import Any
 
 from proton_bridge_mcp.bridge import LABELS_PREFIX, Folder, Kind
 from proton_bridge_mcp.client import MailError, PasswordProvider
-from proton_bridge_mcp.config import Config, Mode
+from proton_bridge_mcp.config import Config
 from proton_bridge_mcp.content import parse_headers
 from proton_bridge_mcp.guard import CommandRefused
 from proton_bridge_mcp.tools import Mailer, MessageRef, _flags_state, _ref
@@ -20,6 +20,7 @@ from proton_bridge_mcp.tools import Mailer, MessageRef, _flags_state, _ref
 from .audit import AuditLog
 from .client import WriteSession
 from .rules import MOVE_SOURCES, MOVE_TO_FOLDER_TARGETS, NOT_WRITABLE, WRITE_CAP
+from .settings import Mode, mode_of
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +76,7 @@ class TriageMailer(Mailer):
     # moved/copied are reported from their COPYUID, and the rest are "not attempted".
 
     def _require_triage(self, refs: list[MessageRef]) -> None:
-        if self.cfg.mode is not Mode.TRIAGE:
+        if mode_of(self.cfg) is not Mode.TRIAGE:
             raise MailError("write tools need triage mode, set in the local config by the user")
         if not 1 <= len(refs) <= WRITE_CAP:
             raise MailError(f"pass between 1 and {WRITE_CAP} message refs per call")

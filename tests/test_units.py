@@ -11,10 +11,11 @@ import pytest
 
 from proton_bridge_mcp import keychain
 from proton_bridge_mcp.client import Session, parse_fetch
-from proton_bridge_mcp.config import Config, ConfigError, Mode, load_config, require_loopback, save_config
+from proton_bridge_mcp.config import Config, ConfigError, load_config, require_loopback, save_config
 from proton_bridge_mcp.content import html_to_text, parse_message, wrap_untrusted
 from proton_bridge_mcp.imap_text import mutf7_decode, mutf7_encode, parse_list_response, quote
 from proton_bridge_mcp.tls import TLSPinError, fetch_presented_cert, fingerprint_pem
+from proton_bridge_mcp_triage.settings import Mode, mode_of
 
 from .conftest import make_cfg, password
 from .fakebridge import FakeBridge, make_bridge_like_cert
@@ -34,18 +35,55 @@ def test_non_loopback_refused(host):
 
 
 def test_config_roundtrip_and_permissions(tmp_path):
-    path = tmp_path / "c" / "config.toml"
-    cfg = Config(username='u"ser@x', mode=Mode.TRIAGE, cert_fingerprint="AA:BB")
-    save_config(cfg, path)
-    assert load_config(path) == cfg
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert "password" not in path.read_text().lower().replace("bridge password", "")
+    p = tmp_path / "c" / "config.toml"
+    cfg = Config(username="me@proton.me", cert_fingerprint="AA:BB", triage={"enabled": True})
+    save_config(cfg, p)
+    assert load_config(p) == cfg
+    assert mode_of(load_config(p)) is Mode.TRIAGE
+    assert (p.stat().st_mode & 0o777) == 0o600
+    assert "password" not in p.read_text().lower().replace("bridge password", "")
 
 
 def test_config_defaults_to_read_only(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text('username = "u"\n')
-    assert load_config(path).mode is Mode.READ_ONLY
+    p = tmp_path / "config.toml"
+    p.write_text('username = "u"\n')
+    assert mode_of(load_config(p)) is Mode.READ_ONLY
+    assert load_config(p).triage == {}
+
+
+@pytest.mark.parametrize(("legacy", "mode"), [("read-only", Mode.READ_ONLY), ("triage", Mode.TRIAGE)])
+def test_legacy_mode_key_moves_into_the_triage_table(tmp_path, legacy, mode):
+    """0.1.x wrote a top-level mode; it is read as [triage] enabled and written back in the new form."""
+    p = tmp_path / "config.toml"
+    p.write_text(f'mode = "{legacy}"\nusername = "u"\n')
+    cfg = load_config(p)
+    assert mode_of(cfg) is mode
+    save_config(cfg, p)
+    text = p.read_text()
+    assert "\nmode" not in text and "[triage]" in text
+    assert load_config(p) == cfg
+
+
+def test_read_only_build_keeps_the_triage_table_it_does_not_read(tmp_path):
+    """setup/repin in the read-only build must never drop or change the full build's settings."""
+    from dataclasses import replace
+
+    p = tmp_path / "config.toml"
+    p.write_text('username = "u"\n\n[triage]\nenabled = true\nfuture_key = ["a", "b"]\n')
+    cfg = load_config(p)
+    save_config(replace(cfg, cert_fingerprint="CC"), p)
+    assert load_config(p).triage == {"enabled": True, "future_key": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    "triage",
+    ['enabled = "yes"', "enabled = 1", "unknown = true"],
+)
+def test_full_build_refuses_bad_triage_settings(tmp_path, triage):
+    p = tmp_path / "config.toml"
+    p.write_text(f'username = "u"\n\n[triage]\n{triage}\n')
+    with pytest.raises(ConfigError):
+        mode_of(load_config(p))
 
 
 @pytest.mark.parametrize(
@@ -54,6 +92,9 @@ def test_config_defaults_to_read_only(tmp_path):
         'username = "u"\npassword = "x"\n',
         'username = "u"\nhost = "10.0.0.1"\n',
         'username = "u"\nmode = "god"\n',
+        'username = "u"\n\n[triage]\npassword = "x"\n',
+        'username = "u"\ntriage = 1\n',
+        'username = "u"\nmode = "triage"\n\n[triage]\nenabled = true\n',
         'username = "u"\nmax_results = 1000\n',
     ],
 )
@@ -497,3 +538,46 @@ def test_imap_dates_have_four_digit_years():
 
     assert imap_date(date(999, 1, 2)) == "02-Jan-0999"
     check_search(("SINCE", imap_date(date(999, 1, 2))), False)
+
+
+def test_full_build_refuses_to_start_with_a_mismatched_read_only_build(monkeypatch):
+    import proton_bridge_mcp_triage
+
+    monkeypatch.setattr(proton_bridge_mcp_triage, "readonly_version", "0.0.1-other")
+    with pytest.raises(SystemExit, match="needs proton-bridge-mcp-readonly"):
+        proton_bridge_mcp_triage.main()
+
+
+@pytest.mark.parametrize("value", ["1.5", "{ a = 1 }", "[1, 2]", "1979-05-27", '"a\\tb"', '"a\\u007fb"'])
+def test_triage_values_that_could_not_be_written_back(tmp_path, monkeypatch, value):
+    """The read-only build still loads and serves such a config; repin refuses before its prompt."""
+    from proton_bridge_mcp import cli
+    from proton_bridge_mcp.config import check_writable
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    p = tmp_path / "config.toml"
+    p.write_text(f'username = "u"\n\n[triage]\nx = {value}\n')
+    cfg = load_config(p)  # tolerant: the read-only build never acts on [triage]
+    with pytest.raises(ConfigError):
+        check_writable(cfg)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("prompted"))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    assert cli.main(["repin"]) == 1
+
+
+def test_full_build_status_and_mode_refuse_a_bad_triage_table(tmp_path, monkeypatch, capsys):
+    from proton_bridge_mcp_triage import cli as full_cli
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text('username = "u"\n\n[triage]\nenbled = true\n')
+    assert full_cli.main(["status"]) == 1
+    assert "unknown keys in [triage]: enbled" in capsys.readouterr().out
+    assert full_cli.main(["mode", "triage"]) == 1
+    assert "enbled = true" in (tmp_path / "config.toml").read_text()  # not rewritten
+
+
+def test_read_only_build_notes_triage_only_when_enabled_is_true():
+    from proton_bridge_mcp.cli import _read_only_status
+
+    assert "ignores it" in _read_only_status(Config(username="u", triage={"enabled": True}))[0]
+    assert "ignores it" not in _read_only_status(Config(username="u", triage={"enabled": "no"}))[0]

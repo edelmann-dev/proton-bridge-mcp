@@ -1,19 +1,20 @@
-# Homebrew formula for proton-bridge-mcp. This repository is its own tap:
+# Homebrew formula for proton-bridge-mcp, the full build (read-only by default, opt-in triage mode).
+# This repository is its own tap:
 #
 #   brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp
 #   brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp
 #   brew install proton-bridge-mcp
 #
-# The formula builds from the local tap clone at the release tag: `brew tap` and
-# `brew update` keep that clone current, so no source download (or token) is needed.
-# Dependencies are installed from the committed, hash-pinned uv.lock, so what
-# CI tested is what gets installed. The release workflow bumps both version lines.
+# The read-only build, which contains no write code at all, is the proton-bridge-mcp-readonly formula.
+#
+# Source: the public repository at the release tag (tags are immutable by ruleset). Dependencies come from the
+# committed, hash-pinned uv.lock, so what CI tested is what gets installed. The release workflow bumps both
+# version lines.
 class ProtonBridgeMcp < Formula
   desc "Local MCP server for Proton Mail via Proton Mail Bridge (read-only by default)"
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
-  url "file://#{Tap.fetch("edelmann-dev/proton-bridge-mcp").path}",
-      using: :git,
-      tag:   "v0.1.3"
+  url "https://github.com/edelmann-dev/proton-bridge-mcp.git",
+      tag: "v0.1.3"
   version "0.1.3"
   license "MIT"
 
@@ -27,8 +28,14 @@ class ProtonBridgeMcp < Formula
     ENV["UV_PYTHON_DOWNLOADS"] = "never"
     ENV["UV_NO_CONFIG"] = "1"
     ENV["UV_PROJECT_ENVIRONMENT"] = libexec.to_s
-    system "uv", "sync", "--frozen", "--no-dev", "--no-editable", "--compile-bytecode", "--python", python
-    bin.install_symlink libexec/"bin/proton-bridge-mcp"
+    system "uv", "sync", "--frozen", "--no-dev", "--no-editable", "--compile-bytecode",
+           "--package", "proton-bridge-mcp", "--python", python
+    # Start Python isolated (-I): PYTHONPATH and the user site directory can't load code into the server.
+    (bin/"proton-bridge-mcp").write <<~SH
+      #!/bin/sh
+      exec "#{libexec}/bin/python" -I -m proton_bridge_mcp_triage "$@"
+    SH
+    (bin/"proton-bridge-mcp").chmod 0755
   end
 
   def caveats
@@ -36,6 +43,7 @@ class ProtonBridgeMcp < Formula
       Set up once in a terminal (needs Proton Mail Bridge running):
         proton-bridge-mcp setup
       Then register it with Claude; see the README.
+      For a build without any write code, install proton-bridge-mcp-readonly instead.
     EOS
   end
 

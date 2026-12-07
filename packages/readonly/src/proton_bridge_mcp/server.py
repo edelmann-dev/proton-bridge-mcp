@@ -17,7 +17,7 @@ from pydantic import Field
 
 from . import __version__
 from .client import MailError
-from .config import HARD_MAX_BODY_CHARS, HARD_MAX_RESULTS, ConfigError
+from .config import HARD_MAX_BODY_CHARS, HARD_MAX_RESULTS, ConfigError, prog
 from .guard import CommandRefused
 from .keychain import KeychainError
 from .tls import TLSPinError
@@ -48,11 +48,11 @@ def user_error(e: BaseException) -> str:
     if isinstance(e, (TimeoutError, OSError)) and not isinstance(e, ssl.SSLError):
         return f"Connection to Bridge failed: {e}"
     if isinstance(e, ssl.SSLError):
-        return f"TLS to Bridge failed ({e}). If Bridge's certificate changed, run `proton-bridge-mcp repin`."
+        return f"TLS to Bridge failed ({e}). If Bridge's certificate changed, run `{prog()} repin`."
     if isinstance(e, imaplib.IMAP4.error):
         msg = str(e)
         if "LOGIN" in msg.upper() or "AUTH" in msg.upper():
-            return "Bridge rejected the login. Run `proton-bridge-mcp setup` to store the current Bridge password."
+            return f"Bridge rejected the login. Run `{prog()} setup` to store the current Bridge password."
         return f"IMAP error: {msg}"
     return str(e)
 
@@ -65,9 +65,9 @@ async def run_tool[T](fn: Callable[[], T]) -> T:
         raise ToolError(user_error(e)) from None
 
 
-def build_server(mailer_factory: Callable[[], Mailer]) -> MCPServer:
+def build_server(mailer_factory: Callable[[], Mailer], *, name: str = "proton-bridge-mcp-readonly") -> MCPServer:
     """Build the server with the three read tools."""
-    mcp = MCPServer("proton-bridge-mcp", version=__version__, instructions=INSTRUCTIONS)
+    mcp = MCPServer(name, version=__version__, instructions=INSTRUCTIONS)
 
     # ------------------------------------------------------------------ read
 

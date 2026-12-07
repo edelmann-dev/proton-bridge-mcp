@@ -1,9 +1,9 @@
-"""Local MCP server for Proton Mail through Proton Mail Bridge: read-only by default, opt-in triage."""
+"""Read-only MCP server for Proton Mail through Proton Mail Bridge (the read-only build; no write code)."""
 
 from importlib.metadata import PackageNotFoundError, version
 
 try:
-    __version__ = version("proton-bridge-mcp")
+    __version__ = version("proton-bridge-mcp-readonly")
 except PackageNotFoundError:  # pragma: no cover - running from a source tree without metadata
     __version__ = "0.0.0"
 

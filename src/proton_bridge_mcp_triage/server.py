@@ -9,12 +9,12 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from proton_bridge_mcp.config import Mode
 from proton_bridge_mcp.server import build_server as build_read_server
 from proton_bridge_mcp.server import run_tool
 from proton_bridge_mcp.tools import Mailer, MessageRef
 
 from .rules import WRITE_CAP
+from .settings import Mode
 from .tools import TriageMailer
 
 WRITE_WARNING = (
@@ -38,7 +38,7 @@ def _write(*, destructive: bool = False, idempotent: bool = True) -> ToolAnnotat
 
 def build_server(mailer_factory: Callable[[], Mailer], mode: Mode) -> MCPServer:
     """Build the server. Triage tools exist only when ``mode`` is triage (with a TriageMailer factory)."""
-    mcp = build_read_server(mailer_factory)
+    mcp = build_read_server(mailer_factory, name="proton-bridge-mcp")
     if mode is not Mode.TRIAGE:
         return mcp
 

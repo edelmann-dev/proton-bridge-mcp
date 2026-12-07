@@ -2,8 +2,9 @@
 #
 # On every push to main, python-semantic-release decides from the commits since
 # the last tag whether to release (feat -> minor, fix/perf -> patch; 0.x until a
-# breaking change is declared, which cuts 1.0.0). If so it bumps pyproject.toml, uv.lock, the
-# Homebrew formula and the README's uv line, updates CHANGELOG.md, commits
+# breaking change is declared, which cuts 1.0.0). If so it bumps both pyprojects (and the
+# full build's reference to the read-only build's tag), uv.lock, both Homebrew formulae and
+# the README's uv lines, updates CHANGELOG.md, commits
 # "chore(release): vX.Y.Z" to main, tags vX.Y.Z and publishes the GitHub release.
 #
 # Why not release-please: the edelmann-dev org doesn't allow GitHub Actions to

@@ -7,9 +7,9 @@ import json
 import pytest
 
 from proton_bridge_mcp.client import MailError
-from proton_bridge_mcp.config import Mode
 from proton_bridge_mcp.guard import READ_ONLY_COMMANDS
 from proton_bridge_mcp.tools import MessageRef
+from proton_bridge_mcp_triage.settings import Mode
 
 from .fakebridge import FakeBridge
 

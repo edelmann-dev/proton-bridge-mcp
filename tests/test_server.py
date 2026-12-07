@@ -8,13 +8,25 @@ import anyio
 import pytest
 from mcp import Client
 
-from proton_bridge_mcp.config import Mode
 from proton_bridge_mcp_triage.server import build_server
+from proton_bridge_mcp_triage.settings import Mode
 
 from .conftest import make_mailer
 from .fakebridge import FakeBridge
 
 READ_TOOLS = {"list_folders", "search_messages", "read_message"}
+_PROGS = {"proton_bridge_mcp_triage": "proton-bridge-mcp", "proton_bridge_mcp": "proton-bridge-mcp-readonly"}
+
+
+def _poisoned(tmp_path: Path) -> Path:
+    """A PYTHONPATH entry with look-alike packages that would break the server if they were imported."""
+    root = tmp_path / "poison"
+    for pkg in ("proton_bridge_mcp", "proton_bridge_mcp_triage"):
+        (root / pkg).mkdir(parents=True, exist_ok=True)
+        (root / pkg / "__init__.py").write_text("raise SystemExit('poisoned PYTHONPATH was imported')\n")
+    return root
+
+
 WRITE_TOOLS = {
     "mark_read",
     "mark_unread",
@@ -121,10 +133,15 @@ async def test_stdio_entry_point(bridge, tmp_path, package, mode, expected):
     (cfg_dir / "bridge-cert.pem").write_bytes(bridge.cert_pem)
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", f"from {package} import main; main()", "serve"],
-        env={"PROTON_BRIDGE_MCP_CONFIG_DIR": str(cfg_dir), "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs")},
+        args=["-I", "-m", package, "serve"],  # exactly how the installed shims start it
+        env={
+            "PROTON_BRIDGE_MCP_CONFIG_DIR": str(cfg_dir),
+            "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs"),
+            "PYTHONPATH": str(_poisoned(tmp_path)),  # ignored under -I
+        },
     )
     async with Client(params) as c:
+        assert c.server_info.name == _PROGS[package]
         tools = (await c.list_tools()).tools
         assert {t.name for t in tools} == expected
         # No Keychain item exists for the test user: a clear error, not a crash.
@@ -142,16 +159,37 @@ async def test_stdio_serves_read_tools_before_setup(tmp_path, package):
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", f"from {package} import main; main()", "serve"],
+        args=["-I", "-m", package, "serve"],
         env={
             "PROTON_BRIDGE_MCP_CONFIG_DIR": str(tmp_path / "none"),
             "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs"),
         },
     )
     async with Client(params) as c:
+        assert c.server_info.name == _PROGS[package]
         assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
         res = await c.call_tool("list_folders", {})
-        assert res.is_error and "proton-bridge-mcp setup" in res.content[0].text
+        assert res.is_error and f"`{_PROGS[package]} setup`" in res.content[0].text
+
+
+async def test_full_build_serves_an_explanation_for_a_bad_triage_table(tmp_path):
+    """An invalid [triage] table: the full build still starts (read tools only) and each call says what's wrong."""
+    import sys
+
+    from mcp import Client, StdioServerParameters
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text('username = "u"\n\n[triage]\nenabled = "yes"\n')
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-I", "-m", "proton_bridge_mcp_triage", "serve"],
+        env={"PROTON_BRIDGE_MCP_CONFIG_DIR": str(cfg_dir), "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs")},
+    )
+    async with Client(params) as c:
+        assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
+        res = await c.call_tool("list_folders", {})
+        assert res.is_error and "enabled must be true or false" in res.content[0].text
 
 
 @pytest.mark.parametrize("mode", [Mode.READ_ONLY, Mode.TRIAGE])
