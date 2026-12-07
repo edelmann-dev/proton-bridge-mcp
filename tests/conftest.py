@@ -17,6 +17,17 @@ from proton_bridge_mcp_triage.tools import TriageMailer
 from .fakebridge import FakeBridge
 
 
+@pytest.fixture(autouse=True)
+def no_default_credential_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Behave like Linux everywhere (CI runs there): no platform default for the password source."""
+    from proton_bridge_mcp import credentials
+
+    monkeypatch.setattr(credentials, "default_source", lambda: None)
+
+
+NO_PASSWORD_FILE = "/nonexistent/proton-bridge-mcp-test/bridge-password"
+
+
 @pytest.fixture
 def bridge() -> Iterator[FakeBridge]:
     b = FakeBridge().start()
@@ -30,6 +41,8 @@ def make_cfg(bridge: FakeBridge, mode: Mode) -> Config:
         username=FakeBridge.USER,
         port=bridge.port,
         cert_fingerprint=fingerprint_pem(pem),
+        credential_source="file",
+        credential_file=NO_PASSWORD_FILE,  # tests that log in through the source pass their own file
         triage={"enabled": mode is Mode.TRIAGE},
     )
 

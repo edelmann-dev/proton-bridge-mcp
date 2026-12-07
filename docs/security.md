@@ -109,9 +109,21 @@ LOGIN. The certificate must chain to exactly the pinned Bridge certificate, the 
 and the SHA-256 fingerprint is compared again. The pin is taken once in `setup`/`repin` by trust on first use; that
 connection sends no credentials.
 
-**Credentials.** The Bridge password lives in the macOS Keychain and is read with Apple's `/usr/bin/security`. No
+**Credentials.** The Bridge password comes from one of three sources, set explicitly in the config
+(`credential_source`): the macOS Keychain, read with Apple's `/usr/bin/security` (the default on macOS); a systemd
+credential (`$CREDENTIALS_DIRECTORY/proton-bridge-password`); or a file, read only if it is a regular file (opened
+without following symlinks), owned by the running user with mode 0600 or 0400, or owned by root with no access for
+others (0640, 0440 or stricter, as systemd provides credentials). Elsewhere than macOS there is no
+default: without a source the server refuses to log in. There is deliberately no source that runs a command. No
 secrets in the config file, the repository, command-line arguments, environment variables or logs. Logs go to
-stderr only (stdout carries the MCP protocol).
+stderr only (stdout carries the MCP protocol); third-party loggers, including the MCP SDK's (which logs exception
+text), stay at WARNING, and this program never logs message content or Bridge's responses.
+
+**Managed mode.** With `PROTON_BRIDGE_MCP_MANAGED=1` (set by a service unit, with a fixed `PROTON_BRIDGE_MCP_CONFIG_DIR`)
+the server refuses to start unless the config directory, `config.toml` and the pinned certificate are owned by root,
+not writable by group or others and not symlinks (each file is opened relative to the checked directory, without
+following symlinks), and it refuses to run as root. It never writes them. The directory's parents must be root-owned
+too. This closes the "change the config or the pinned certificate" row below for an unprivileged service user.
 
 **Output caps.** 25 search results by default (config maximum 100); 20 000 body characters by default (maximum
 100 000); messages over 50 MB aren't fetched; attachment contents are never returned.
@@ -133,7 +145,7 @@ who can change files or run code as you can install or run anything.
 | A compromised **dependency or Python runtime** | Runs inside the server process with the password: anything, in any mode | Full |
 | A compromised **publisher** (maintainer account, CI) | A malicious update reaches users who upgrade | Full |
 | A local process **squatting Bridge's port** while Bridge is down | If it answers the one-time trust-on-first-use read in `setup`/`repin`, the server later sends it the password. Pin only while Bridge is running, and compare the fingerprint with Bridge's exported certificate | Same |
-| Someone who can **change the config or the pinned certificate** | With the full build installed, editing `config.toml` alone can switch on triage mode. With either build, editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending | Full |
+| Someone who can **change the config or the pinned certificate** | With the full build installed, editing `config.toml` alone can switch on triage mode. With either build, editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending. With the `file` source, the same edit can also make the server send any other small file the service can read and that passes those ownership rules as the password. Managed mode closes this row for a service user | Full |
 | Theft of a disk that isn't encrypted | Offline tampering with this program and its config. Bridge's password and vault key sit in the macOS login Keychain: whoever cracks the login password gets full access | Full with the login password; the audit log (subjects, Message-IDs) is readable outright, as is anything your MCP client stored of what the agent read (transcripts, logs) |
 
 What follows from the table:

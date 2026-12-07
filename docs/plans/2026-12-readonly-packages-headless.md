@@ -120,8 +120,9 @@ triage module); stdio lists exactly 3 tools; existing invariant tests per build;
      and the socket unit. Note: a server spawned directly by an MCP client has no `$CREDENTIALS_DIRECTORY`; per-user
      encrypted credentials need systemd ≥ 256 (Debian 12/EL9 ship 252);
    - `file` (absolute path; opened with `O_NOFOLLOW`, `fstat`: regular file, mode `0600`/`0400`, owned by the running
-     user or root) — the practical source for "simplest" setups and containers (`CREDENTIALS_DIRECTORY=/run/secrets`
-     also works);
+     user, or root-owned with no access for others) — the practical source for "simplest" setups and containers
+     (`CREDENTIALS_DIRECTORY=/run/secrets` also works if the secret is mounted 0400/0440 for the right uid/gid;
+     Docker/Podman default to 0444, which is refused);
    - `secret-service` deferred (later via `/usr/bin/secret-tool`, no new Python dependency).
    - Never a "credential command" source (config-controlled command execution would break the read-only guarantee).
 3. Pinning: `pin --from-file <pem>` (from Bridge's `cert export`; the guide deletes the exported `key.pem`); network
@@ -295,7 +296,7 @@ distro updates don't patch the bundled runtime.
 | P0b ✅ | `docs/security.md` with the §2 threat model; README summary; Actions allow-list |
 | P1a ✅ | read/write separation in place; guard hardening (§3.2) incl. LOGIN; behavioural tests on 3.12–3.14; also (found in review) sanitized attachment content types, lone surrogates and malformed headers degrade per message, all Cc/Cf characters stripped from headers |
 | P1b ✅ | workspace + `proton-bridge-mcp-readonly` dist; `[triage]` config table; isolated entry points; two formulae with git-tag URLs; PSR dry run |
-| P2a | credential sources, managed mode, `pin --from-file`, logging/EOF hygiene |
+| P2a ✅ | credential sources, managed mode, `pin --from-file`, logging/EOF hygiene; non-interactive `setup` |
 | P2b | `triage_tools`, `allowed_labels`, `readable_folders`, `audit_subjects` |
 | Spike | measure runtime/package sizes; glibc floor; key compatibility matrix; socket-unit behaviour; ruleset + PSR; Pages cache windows |
 | P3a | release-flow restructure (§6), portable runtime, nfpm packages, signing (key + environment), attestations/SBOM, install-test matrix, runtime-update check |
