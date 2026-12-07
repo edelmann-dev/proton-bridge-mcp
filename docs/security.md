@@ -78,8 +78,9 @@ the guard refuses to open it. In the full build, `[triage] tools`, `allowed_labe
 write side: only the enabled tools are registered, each tool checks the limits, and the guard allows only the IMAP
 commands those tools need. `allowed_labels` limits the label operations only: `add_label` and `remove_label` (and
 the guard's COPY into, `\Deleted` and EXPUNGE in label mailboxes) work on those labels alone; without it, any
-existing label. It does not limit the moves (`archive`, `trash`, `move_to_folder`) or the flag tools, which work in
-any readable folder or label view. One exception widens `readable_folders`: in triage mode with `allowed_labels`
+existing label. It does not limit the moves (`archive`, `trash`, `move_to_folder`, which take messages from real
+folders) or the flag tools, which work in any readable folder or label view except Drafts and the other mailboxes
+that are never written. One exception widens `readable_folders`: in triage mode with `allowed_labels`
 set and `add_label` or `remove_label` enabled, those labels are readable too (the tools need to see them).
 
 **Triage mode** adds nine reversible write tools (mark read/unread, star/unstar, archive, move to Trash, add/remove
