@@ -7,10 +7,11 @@ from typing import Any
 
 from proton_bridge_mcp.bridge import Folder
 from proton_bridge_mcp.client import MailError, PasswordProvider, Session
-from proton_bridge_mcp.config import Config, Mode
+from proton_bridge_mcp.config import Config
 from proton_bridge_mcp.imap_text import quote
 
 from .guard import TriageIMAP4
+from .settings import Mode, mode_of
 
 GLUON_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _COPYUID_RE = re.compile(r"COPYUID (\d+) (\d+) (\d+)")
@@ -22,7 +23,7 @@ class WriteSession(Session):
     guard_class = TriageIMAP4
 
     def __init__(self, cfg: Config, pem: str, password_provider: PasswordProvider, *, timeout: float = 30.0) -> None:
-        if cfg.mode is not Mode.TRIAGE:
+        if mode_of(cfg) is not Mode.TRIAGE:
             raise MailError("write sessions need triage mode, set in the local config by the user")
         super().__init__(cfg, pem, password_provider, timeout=timeout)
 

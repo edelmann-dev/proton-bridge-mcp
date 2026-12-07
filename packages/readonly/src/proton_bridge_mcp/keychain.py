@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import subprocess
 
+from .config import prog
+
 SECURITY = "/usr/bin/security"
 SERVICE = "proton-bridge-mcp"
 LABEL = "proton-bridge-mcp (Proton Mail Bridge IMAP password)"
@@ -60,12 +62,10 @@ def get_password(username: str) -> str:
     except FileNotFoundError:
         raise KeychainError(f"{SECURITY} not found; this server needs the macOS Keychain") from None
     if result.returncode != 0:
-        raise KeychainError(
-            "no Bridge password in the Keychain for this username; run `proton-bridge-mcp setup` in a terminal"
-        )
+        raise KeychainError(f"no Bridge password in the Keychain for this username; run `{prog()} setup` in a terminal")
     password = result.stdout.decode("utf-8", "strict").removesuffix("\n")
     if not password:
-        raise KeychainError("the Keychain item is empty; run `proton-bridge-mcp setup` again")
+        raise KeychainError(f"the Keychain item is empty; run `{prog()} setup` again")
     return password
 
 

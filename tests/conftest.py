@@ -6,11 +6,12 @@ from pathlib import Path
 import pytest
 
 from proton_bridge_mcp.client import Session
-from proton_bridge_mcp.config import Config, Mode
+from proton_bridge_mcp.config import Config
 from proton_bridge_mcp.tls import fingerprint_pem
 from proton_bridge_mcp.tools import Mailer
 from proton_bridge_mcp_triage.audit import AuditLog
 from proton_bridge_mcp_triage.client import WriteSession
+from proton_bridge_mcp_triage.settings import Mode
 from proton_bridge_mcp_triage.tools import TriageMailer
 
 from .fakebridge import FakeBridge
@@ -25,7 +26,12 @@ def bridge() -> Iterator[FakeBridge]:
 
 def make_cfg(bridge: FakeBridge, mode: Mode) -> Config:
     pem = bridge.cert_pem.decode()
-    return Config(username=FakeBridge.USER, port=bridge.port, mode=mode, cert_fingerprint=fingerprint_pem(pem))
+    return Config(
+        username=FakeBridge.USER,
+        port=bridge.port,
+        cert_fingerprint=fingerprint_pem(pem),
+        triage={"enabled": mode is Mode.TRIAGE},
+    )
 
 
 def password(_: str) -> str:

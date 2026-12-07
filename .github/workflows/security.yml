@@ -35,7 +35,7 @@ jobs:
       - name: Audit runtime and dev dependencies from uv.lock
         run: |
           set -euo pipefail
-          uv export --locked --no-emit-project --all-groups --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
+          uv export --locked --all-packages --no-emit-workspace --all-groups --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
           uvx --from pip-audit==2.10.1 pip-audit --strict --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements.txt"
 
   gitleaks:

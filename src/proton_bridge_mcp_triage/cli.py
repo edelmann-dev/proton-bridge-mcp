@@ -9,30 +9,30 @@ from __future__ import annotations
 
 import argparse
 import logging
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from proton_bridge_mcp import cli as base
 from proton_bridge_mcp import keychain
-from proton_bridge_mcp.config import Config, ConfigError, Mode, audit_log_path, load_config, save_config
+from proton_bridge_mcp.config import Config, ConfigError, audit_log_path, load_config, save_config
 
 from .audit import AuditLog
+from .settings import Mode, mode_of, with_mode
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
 
 
-def _choose_mode(existing: Config | None) -> Mode:
+def _choose_triage(existing: Config | None) -> dict[str, object]:
     triage = base._yes(
         "\nEnable triage mode? Claude could then mark read/unread, star, label, archive and move to Trash "
         "(always reversible; never send, never delete permanently).",
-        default=existing.mode is Mode.TRIAGE if existing else False,
+        default=mode_of(existing) is Mode.TRIAGE if existing else False,
     )
-    return Mode.TRIAGE if triage else Mode.READ_ONLY
+    return {**(existing.triage if existing else {}), "enabled": triage}
 
 
 def _status_lines(cfg: Config) -> list[str]:
-    return [f"mode:      {cfg.mode.value}"]
+    return [f"mode:      {mode_of(cfg).value}"]
 
 
 def _status_tail(cfg: Config) -> list[str]:
@@ -40,7 +40,7 @@ def _status_tail(cfg: Config) -> list[str]:
 
 
 def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServer:
-    if problem is not None or cfg is None or pem is None or cfg.mode is not Mode.TRIAGE:
+    if problem is not None or cfg is None or pem is None or mode_of(cfg) is not Mode.TRIAGE:
         return base._read_only_server(cfg, pem, problem)
     from .server import build_server
     from .tools import TriageMailer
@@ -53,11 +53,12 @@ def _server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServ
 def cmd_mode(args: argparse.Namespace) -> int:
     try:
         cfg = load_config()
+        mode_of(cfg)  # refuse to rewrite a [triage] table that is invalid
     except ConfigError as e:
         base._err(str(e))
         return 1
     new = Mode(args.mode)
-    save_config(replace(cfg, mode=new))
+    save_config(with_mode(cfg, new))
     print(f"mode: {new.value} (restart Claude Desktop / start a new Claude Code session to apply)")
     return 0
 
@@ -69,7 +70,9 @@ def _add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
 
 
 FULL = base.Build(
-    choose_mode=_choose_mode,
+    prog="proton-bridge-mcp",
+    validate=mode_of,
+    choose_triage=_choose_triage,
     status_lines=_status_lines,
     status_tail=_status_tail,
     make_server=_server,

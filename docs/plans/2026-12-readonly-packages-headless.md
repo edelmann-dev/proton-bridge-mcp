@@ -294,7 +294,7 @@ distro updates don't patch the bundled runtime.
 | P0 ✅ | public repo, P0 docs, settings (done 2026-12-07) |
 | P0b ✅ | `docs/security.md` with the §2 threat model; README summary; Actions allow-list |
 | P1a ✅ | read/write separation in place; guard hardening (§3.2) incl. LOGIN; behavioural tests on 3.12–3.14; also (found in review) sanitized attachment content types, lone surrogates and malformed headers degrade per message, all Cc/Cf characters stripped from headers |
-| P1b | workspace + `proton-bridge-mcp-readonly` dist; `[triage]` config table; isolated entry points; two formulae with git-tag URLs; PSR dry run |
+| P1b ✅ | workspace + `proton-bridge-mcp-readonly` dist; `[triage]` config table; isolated entry points; two formulae with git-tag URLs; PSR dry run |
 | P2a | credential sources, managed mode, `pin --from-file`, logging/EOF hygiene |
 | P2b | `triage_tools`, `allowed_labels`, `readable_folders`, `audit_subjects` |
 | Spike | measure runtime/package sizes; glibc floor; key compatibility matrix; socket-unit behaviour; ruleset + PSR; Pages cache windows |

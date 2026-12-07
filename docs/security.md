@@ -38,10 +38,19 @@ contacted. Every IMAP command the server sends passes through an allowlist befor
 outside the allowlist for the current mode raises an error instead. (The one exception is the certificate read in
 `setup`/`repin`, which sends a fixed `STARTTLS` on its own connection and nothing else.)
 
-The code is split so that read-only can't depend on configuration alone:
+The code is split so that read-only can't depend on configuration alone. There are two builds:
 
-- `proton_bridge_mcp` is a complete read-only server. Its guard (`GuardedIMAP4` in
-  [`guard.py`](../src/proton_bridge_mcp/guard.py)) allows only the read commands below, checks the exact shape of
+- **`proton-bridge-mcp-readonly`** installs only the `proton_bridge_mcp` package, a complete read-only server.
+  It contains no write code, no write tools and no write allowlist, and **no setting of this program can enable
+  writes**: it ignores the full build's `[triage]` settings. (Whoever controls the process's environment or
+  installed files still controls the process; see the threat model.)
+- **`proton-bridge-mcp`** (the full build) adds the `proton_bridge_mcp_triage` package on top, at exactly the same
+  version.
+
+In detail:
+
+- `proton_bridge_mcp` is the complete read-only server. Its guard (`GuardedIMAP4` in
+  [`guard.py`](../packages/readonly/src/proton_bridge_mcp/guard.py)) allows only the read commands below, checks the exact shape of
   every argument (ASCII only, no control characters, including the LOGIN user name and password), allows an IMAP
   literal only as the search text of UID SEARCH, and refuses LOGIN unless the TLS connection verifies the server's
   certificate and host name (the session itself pins Bridge's certificate and checks its SHA-256 fingerprint). Every
@@ -110,20 +119,21 @@ stderr only (stdout carries the MCP protocol).
 ## Threat model
 
 What an adversary in each position can do with the current release (installed with Homebrew or `uv`, so the code
-is writable by your user):
+is writable by your user). The read-only build removes the triage row, but not the rows below it: an adversary
+who can change files or run code as you can install or run anything.
 
 | Adversary | Integrity | Confidentiality |
 |---|---|---|
-| A prompt-injected email steering an agent whose **only** mail access is this server, in read-only mode | **Safe**: the server can't change mail | What the agent reads goes to the AI provider; the agent can be steered to misreport or omit mail, or leak it through its *other* tools |
+| A prompt-injected email steering an agent whose **only** mail access is this server: the read-only build, or the full build in read-only mode | **Safe**: the server can't change mail | What the agent reads goes to the AI provider; the agent can be steered to misreport or omit mail, or leak it through its *other* tools |
 | The same, in triage mode | Can apply the write tools within their limits: label, mark, star, archive, move to Trash or another folder. All reversible, except that Proton's Trash retention eventually deletes what sits in Trash. Keep write tools on "ask before each use" | Same as the row above |
-| An agent that can **write files** as your user (no shell) | Can set `mode = "triage"` in this program's `config.toml` or pre-approve write tools in your MCP client's permission rules. Can also patch this program's code or register another command in your MCP client's config, which runs as you on the next start: then everything, including sending and permanent deletion | Full, after the next server start |
+| An agent that can **write files** as your user (no shell) | With the full build installed, can set `enabled = true` in the `[triage]` table of this program's `config.toml` or pre-approve write tools in your MCP client's permission rules. Can also patch this program's code or register another command in your MCP client's config, which runs as you on the next start: then everything, including sending and permanent deletion | Full, after the next server start |
 | An agent with a **shell as your user** | Can read the Bridge password from the Keychain (`/usr/bin/security` returns it without a prompt) and talk IMAP or SMTP to Bridge directly: full access, including sending | Full |
 | Any process of your user while **Bridge's desktop app runs** | Bridge's own GUI interface returns the password to processes of the same user | Full |
 | An agent with **sudo or root** | Everything | Everything |
 | A compromised **dependency or Python runtime** | Runs inside the server process with the password: anything, in any mode | Full |
 | A compromised **publisher** (maintainer account, CI) | A malicious update reaches users who upgrade | Full |
 | A local process **squatting Bridge's port** while Bridge is down | If it answers the one-time trust-on-first-use read in `setup`/`repin`, the server later sends it the password. Pin only while Bridge is running, and compare the fingerprint with Bridge's exported certificate | Same |
-| Someone who can **change the config or the pinned certificate** | Editing `config.toml` alone can switch on triage mode. Editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending | Full |
+| Someone who can **change the config or the pinned certificate** | With the full build installed, editing `config.toml` alone can switch on triage mode. With either build, editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending | Full |
 | Theft of a disk that isn't encrypted | Offline tampering with this program and its config. Bridge's password and vault key sit in the macOS login Keychain: whoever cracks the login password gets full access | Full with the login password; the audit log (subjects, Message-IDs) is readable outright, as is anything your MCP client stored of what the agent read (transcripts, logs) |
 
 What follows from the table:
@@ -139,9 +149,9 @@ What follows from the table:
 ## Planned
 
 [The plan for the read-only build, Linux packages and headless servers](plans/2026-12-readonly-packages-headless.md)
-adds a separate **read-only build** that contains no write code at all, root-owned Linux packages, more credential
-sources, a managed mode that refuses configs not owned by root, and a guide for running an isolated read-only reader
-as a separate user. This page will be updated as each part ships; until then it describes the current release only.
+adds root-owned Linux packages, more credential sources, a managed mode that refuses configs not owned by root, and
+a guide for running an isolated read-only reader as a separate user. This page will be updated as each part ships;
+until then it describes the current release only.
 
 ## Reporting
 

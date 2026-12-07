@@ -16,6 +16,9 @@ only if you opt in, do a few reversible "triage" actions.
   folders, creating/renaming/deleting folders or labels, and `APPEND` (drafts). Enforced by an
   allowlist of IMAP commands, with tests.
 - Loopback only, TLS pinned to Bridge's own certificate, password in the macOS Keychain.
+- **Two builds.** `proton-bridge-mcp` is the full build (read-only by default, triage opt-in).
+  `proton-bridge-mcp-readonly` contains **no write code at all**: no setting of this program can enable writes.
+  See [Builds and modes](#builds-and-modes).
 
 ## Read this first: security warnings
 
@@ -46,43 +49,51 @@ See [docs/security.md](docs/security.md) for the threat model and [SECURITY.md](
 > below: this repository's Homebrew tap, its GitHub releases, or `uv tool install` from this repository's release
 > tags.
 
-```sh
-brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp && \
-  brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && \
-  brew install proton-bridge-mcp
-```
-
-(`brew trust` is Homebrew's opt-in for formulae from third-party taps; it trusts only this formula.)
-
-Upgrade:
+Pick a build (see [Builds and modes](#builds-and-modes)). If you only ever want Claude to read mail, take the
+read-only build.
 
 ```sh
-brew update && brew upgrade proton-bridge-mcp
+brew tap edelmann-dev/proton-bridge-mcp https://github.com/edelmann-dev/proton-bridge-mcp
+
+# the full build: read-only by default, triage mode opt-in
+brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew install proton-bridge-mcp
+
+# or the read-only build: no write code at all
+brew trust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp-readonly && brew install proton-bridge-mcp-readonly
 ```
 
-Uninstall: `brew uninstall proton-bridge-mcp && brew untrust --formula edelmann-dev/proton-bridge-mcp/proton-bridge-mcp && brew untap edelmann-dev/proton-bridge-mcp`.
+(`brew trust` is Homebrew's opt-in for formulae from third-party taps; it trusts only the named formula.) Both
+builds can be installed side by side; they share the config, the pinned certificate and the Keychain item.
 
-**Why Homebrew from this repo.** This repo is its own tap: `brew tap` and `brew update` clone and fetch it,
-and the formula in [`Formula/`](Formula/proton-bridge-mcp.rb) builds from that local tap clone at the
-release tag, with no second repo and no token (it also works for private forks). It is a third-party tap,
-not part of homebrew-core. The formula
-installs the dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a
-private virtualenv on Homebrew's Python, so you get exactly what CI tested. Dependency updates flow
+Upgrade: `brew update && brew upgrade proton-bridge-mcp` (or `proton-bridge-mcp-readonly`). Uninstall: `brew uninstall <formula> && brew untrust --formula
+edelmann-dev/proton-bridge-mcp/<formula>`, then `brew untap edelmann-dev/proton-bridge-mcp` once none is left.
+
+**Why Homebrew from this repo.** This repo is its own tap: `brew tap` and `brew update` clone and fetch it.
+The formulae in [`Formula/`](Formula/) build from this public repository at the release tag (tags can't be moved
+or deleted). It is a third-party tap, not part of homebrew-core. Each formula installs its package and the
+dependencies from the committed, hash-pinned `uv.lock` (`uv sync --frozen`) into a private virtualenv on
+Homebrew's Python, so you get exactly what CI tested, and its command starts Python isolated (`python -I`), so
+`PYTHONPATH` and your user site directory can't load code into it. Dependency updates flow
 as: Dependabot updates `uv.lock` → CI → merge → the release workflow cuts a patch release and bumps
-the formula's tag → `brew upgrade`. Runtime dependency updates are committed as `fix(deps)` and so
+the formulae's tags → `brew upgrade`. Runtime dependency updates are committed as `fix(deps)` and so
 release on merge; dev-only (`chore(deps)`) and GitHub Actions (`ci(deps)`) updates don't change what
 gets installed and wait for the next release. If Homebrew ever stops allowing network access while building
 formulae, use the fallback, which installs the same tag with uv (dependencies are resolved at
 install time instead of from the lock):
 
 ```sh
-uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.1.3  # the latest release tag
+uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.1.3  # full build, latest release tag
+uv tool install "git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.1.3#subdirectory=packages/readonly"  # read-only build
 ```
+
+(Commands installed with `uv tool` don't start Python isolated. `pipx install` with the same URLs works too, from release tags
+only: the full build names the read-only build by this repository's URL and tag, never by a package-index name.)
 
 ## Set up (once, in a terminal)
 
 Start Proton Mail Bridge and open your account's mailbox details: you need the **Bridge** IMAP
-username and password, which differ from your Proton login. Then run:
+username and password, which differ from your Proton login. Then run (with the read-only build, the command is
+`proton-bridge-mcp-readonly`, here and below):
 
 ```sh
 proton-bridge-mcp setup
@@ -95,14 +106,17 @@ It will:
 2. ask for the Bridge username;
 3. hand over to macOS's `security` tool, which asks for the Bridge password and stores it in your
    login Keychain (this program never sees it while storing, and never prints or logs it);
-4. ask whether to enable **triage mode** (default: no);
+4. full build only: ask whether to enable **triage mode** (default: no);
 5. log in once (read-only) to check everything works.
 
-Other commands: `proton-bridge-mcp status [--check]` (show config, pin, Keychain state; `--check`
-logs in), `proton-bridge-mcp mode read-only|triage`, `proton-bridge-mcp repin`.
+Other commands: `status [--check]` (show config, pin, Keychain state; `--check` logs in), `repin`, and in the full
+build `mode read-only|triage`.
 
-Config lives in `~/Library/Application Support/proton-bridge-mcp/config.toml` (no secrets), the pinned
-certificate next to it, the audit log in `~/Library/Logs/proton-bridge-mcp/audit.jsonl`.
+Config lives in `~/Library/Application Support/proton-bridge-mcp/config.toml` (no secrets; shared by both
+builds), the pinned certificate next to it, the full build's audit log in
+`~/Library/Logs/proton-bridge-mcp/audit.jsonl`. The full build's write settings sit in a `[triage]` table, which
+the read-only build keeps as written and never acts on (configs from 0.1.x with a top-level `mode = …` are read and
+rewritten in the new form).
 
 ### If Bridge regenerates its certificate
 
@@ -120,16 +134,19 @@ Keep Bridge's IMAP connection mode on **STARTTLS** (Bridge's default); the serve
 implicit SSL. If `setup` or `status --check` hangs and then times out on port 1143, Bridge has
 probably been switched to SSL: switch it back to STARTTLS in Bridge's settings.
 
-## The two modes
+## Builds and modes
 
-| | read-only (default) | triage |
-|---|---|---|
-| Tools registered | `list_folders`, `search_messages`, `read_message` | the read tools + the 9 write tools below |
-| Mailboxes opened with | `EXAMINE` | `EXAMINE` to read, `SELECT` only for a write |
-| IMAP commands allowed | CAPABILITY, STARTTLS, LOGIN, LIST, EXAMINE, STATUS, NOOP, LOGOUT, UID SEARCH, UID FETCH (peek items only) | the above + SELECT, UID STORE, UID COPY, UID MOVE, UID EXPUNGE, each restricted as described below |
+| | `proton-bridge-mcp-readonly` | `proton-bridge-mcp`, read-only mode (default) | `proton-bridge-mcp`, triage mode |
+|---|---|---|---|
+| Write code installed | **none** | yes, unused | yes |
+| Tools registered | `list_folders`, `search_messages`, `read_message` | the same three | the read tools + the 9 write tools below |
+| Mailboxes opened with | `EXAMINE` | `EXAMINE` | `EXAMINE` to read, `SELECT` only for a write |
+| IMAP commands allowed | CAPABILITY, STARTTLS, LOGIN, LIST, EXAMINE, STATUS, NOOP, LOGOUT, UID SEARCH, UID FETCH (non-marking items only) | the same | the above + SELECT, UID STORE, UID COPY, UID MOVE, UID EXPUNGE, each restricted as described below |
 
-The mode is chosen only in the local config (`setup` or `proton-bridge-mcp mode …`), never by Claude.
-Restart Claude Desktop / start a new Claude Code session after changing it.
+The read-only build is a separate package that doesn't contain the triage code; the full build is built on top
+of it and, in read-only mode, uses only its classes. The mode of the full build is chosen only in the local config
+(`setup` or `proton-bridge-mcp mode …`), never by Claude. Restart Claude Desktop / start a new Claude Code session
+after changing it.
 
 ## Tools
 
@@ -157,7 +174,11 @@ so `read_message` returns `In-Reply-To`/`References` instead.
 
 ```sh
 claude mcp add --scope user proton-mail -- /opt/homebrew/bin/proton-bridge-mcp serve
+# or, with the read-only build:
+claude mcp add --scope user proton-mail -- /opt/homebrew/bin/proton-bridge-mcp-readonly serve
 ```
+
+Register only one of them under the name `proton-mail` (the permission rules below are keyed by that name).
 
 Permission presets for `~/.claude/settings.json` (merge into `"permissions"`). Rules are evaluated
 deny → ask → allow, and an `ask` rule prompts even in auto mode.
@@ -241,7 +262,8 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` and res
 }
 ```
 
-Until `proton-bridge-mcp setup` has run, the server still starts and every tool answers with that hint.
+(For the read-only build, use `/opt/homebrew/bin/proton-bridge-mcp-readonly`.) Until `setup` has run, the server
+still starts and every tool answers with that hint.
 Change the mode with `proton-bridge-mcp mode …`, then restart Claude Desktop.
 
 Claude Desktop lists the server under Settings → Connectors → proton-mail → Permissions, with a
@@ -300,7 +322,7 @@ The full threat model, with what each kind of adversary can and can't do, is in
 [docs/security.md](docs/security.md). In short:
 
 - **No sending, no permanent deletion, in any mode.** No SMTP code exists; every IMAP command the server sends passes
-  an allowlist per mode ([`guard.py`](src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
+  an allowlist per mode ([`guard.py`](packages/readonly/src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
 - **Writes are opt-in, reversible, narrow and audited**: at most 25 exact message references per call, one JSON line
   per message in `audit.jsonl` with the undo. (Trash is reversible until Proton's Trash retention deletes it.)
 - **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers; Unicode
@@ -343,7 +365,8 @@ action, checks it in Proton and the audit log, and undoes it.
   Dependabot alerts and security updates are on.
 - Releases (`release.yml`): on every push to `main`, python-semantic-release reads the Conventional
   Commits since the last tag (`feat` → minor, `fix`/`perf` → patch), and if a release is due bumps
-  pyproject, `uv.lock`, the formula and the uv line above, updates `CHANGELOG.md`, commits
+  both pyprojects (and the full build's reference to the read-only build's tag), `uv.lock`, both formulae and the
+  uv lines above, updates `CHANGELOG.md`, commits
   `chore(release): vX.Y.Z`, tags it and publishes the GitHub release. (No release PR: the org doesn't
   allow GitHub Actions to open pull requests.)
 - Workflows on pull requests from forks run only after a maintainer approves them, and never receive secrets.

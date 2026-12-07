@@ -476,8 +476,8 @@ def test_any_audit_failure_is_reported_not_lost(bridge, triage, monkeypatch):
 
 
 def test_write_session_needs_triage_mode(bridge):
-    from proton_bridge_mcp.config import Mode
     from proton_bridge_mcp_triage.client import WriteSession
+    from proton_bridge_mcp_triage.settings import Mode
 
     from .conftest import make_cfg, password
 

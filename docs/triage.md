@@ -82,7 +82,8 @@ prompt even in auto mode.
 }
 ```
 
-The server must be in triage mode for the label tools to exist: `proton-bridge-mcp mode triage`, then
+The server must be the full build (`proton-bridge-mcp`, not `proton-bridge-mcp-readonly`) in triage mode for the
+label tools to exist: `proton-bridge-mcp mode triage`, then
 restart Claude Desktop or start a new Claude Code session.
 
 ## The `/mail-triage` skill (Claude Code)

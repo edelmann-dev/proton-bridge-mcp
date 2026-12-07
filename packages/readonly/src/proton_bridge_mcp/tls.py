@@ -14,7 +14,7 @@ import hashlib
 import socket
 import ssl
 
-from .config import require_loopback
+from .config import prog, require_loopback
 
 TIMEOUT = 15.0
 
@@ -77,7 +77,7 @@ def fetch_presented_cert(host: str, port: int) -> str:
 def pinned_context(pem: str) -> ssl.SSLContext:
     """An SSL context that trusts only the pinned certificate and checks the host name."""
     if "BEGIN CERTIFICATE" not in pem:
-        raise TLSPinError("no pinned certificate; run `proton-bridge-mcp setup`")
+        raise TLSPinError(f"no pinned certificate; run `{prog()} setup`")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # no system CAs: only the pinned certificate
     ctx.load_verify_locations(cadata=pem)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -94,5 +94,5 @@ def check_peer(tls_sock: ssl.SSLSocket, expected_fingerprint: str) -> None:
     if actual != expected_fingerprint.upper():
         raise TLSPinError(
             f"Bridge certificate fingerprint {actual} does not match the pinned {expected_fingerprint}. "
-            "If you reset or reinstalled Bridge, run `proton-bridge-mcp repin` in a terminal."
+            f"If you reset or reinstalled Bridge, run `{prog()} repin` in a terminal."
         )

@@ -17,16 +17,16 @@ import os
 import shutil
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from proton_bridge_mcp import keychain
 from proton_bridge_mcp.client import MailError, Session
-from proton_bridge_mcp.config import Mode, audit_log_path, cert_path, load_config
+from proton_bridge_mcp.config import audit_log_path, cert_path, load_config
 from proton_bridge_mcp.guard import CommandRefused
 from proton_bridge_mcp.tools import Mailer, MessageRef
+from proton_bridge_mcp_triage.settings import Mode, with_mode
 from proton_bridge_mcp_triage.tools import TriageMailer
 
 pytestmark = [
@@ -39,7 +39,7 @@ SUBJECT = os.environ.get("PBM_LIVE_SUBJECT", "")
 
 def mailer(mode: Mode) -> Any:
     """Read-only: the read-only build's Mailer. Triage: the full build's TriageMailer."""
-    cfg = replace(load_config(), mode=mode)
+    cfg = with_mode(load_config(), mode)
     cls = TriageMailer if mode is Mode.TRIAGE else Mailer
     return cls(cfg, cert_path().read_text(encoding="ascii"), keychain.get_password)
 
