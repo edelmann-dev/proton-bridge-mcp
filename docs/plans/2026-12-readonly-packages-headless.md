@@ -24,7 +24,7 @@ deletion/force-push, `v*` tags immutable (creation allowed).
    for agents.
 4. **Thorough, agent-ready docs**: install, setup, builds, security model, recipes, written to be handed to an agent.
 
-Non-goals now: PyPI publishing (see §14 D4), npm (idea for later), Windows, network MCP transports, homebrew-core,
+Non-goals: PyPI and npm publishing (see §14 D4), Windows, network MCP transports, homebrew-core,
 redistributing Proton Mail Bridge.
 
 ## 2. Threat model
@@ -315,14 +315,16 @@ The signing key (maintainer generates; backup + revocation cert); the environmen
 - **D3 Signing job**: runs on Blacksmith like every other job.
 - **D4 Name and registries**: the name stays `proton-bridge-mcp`. It is also used by unrelated projects (PyPI, several
   GitHub repos; on npm it was published and unpublished in April 2026, so the name is claimable), some of which can
-  send mail; the README must tell users to install only from this repository's channels. **No PyPI publishing.** An
-  npm launcher (`npx …` starting the Python server) is an idea for later, decided separately.
+  send mail; the README must tell users to install only from this repository's channels. **No PyPI and no npm
+  publishing.** npm was considered (scoped `@edelmann-dev/…` platform packages bundling the Python runtime) and
+  rejected: a standard mechanism, but an unusual payload for npm and a second packaging world for little gain over
+  Homebrew and the Linux packages. The npm org `@edelmann-dev` exists and stays unused.
 - **D5 Runtime packaging**: decided after the size spike (default: two self-contained packages).
 
 ## 15. Decisions already made
 
 Name stays (with disclaimer); public repo; Blacksmith runners for everything incl. CodeQL; fork workflows need
-approval; own Homebrew tap; no PyPI; Debian/Ubuntu, Red Hat family, Arch (release assets); the unattended job
+approval; own Homebrew tap; no PyPI, no npm; Debian/Ubuntu, Red Hat family, Arch (release assets); the unattended job
 documented as a pattern, not shipped; a specific deployment is out of scope here.
 
 ## 16. Review findings folded into v4 (v3 review: Neon, Fable, Opus, all xhigh)
