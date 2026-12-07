@@ -49,7 +49,7 @@ class WriteSession(Session):
         any value a sender supplied. It is the same ID gluon uses to decide whether a mailbox already
         holds a message, so it is the exact identity to check before a move or copy.
         """
-        if not GLUON_ID_RE.match(gluon_id):
+        if not GLUON_ID_RE.fullmatch(gluon_id):
             raise MailError("message has no valid Bridge internal ID; refusing to act on a message I can't track")
         return self.uid_search(["HEADER", "X-Pm-Gluon-Id", quote(gluon_id)])
 

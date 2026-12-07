@@ -23,6 +23,10 @@ RAW_SOCKET = {"sendall", "sendmsg", "sendto", "socket", "makefile"}
 RAW_SOCKET_ALLOWED = {("tls.py", "fetch_presented_cert")}
 
 
+def _rel(path: Path) -> str:
+    return path.relative_to(READ_PKG).as_posix()
+
+
 def _tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
@@ -60,7 +64,7 @@ def _functions(tree: ast.Module) -> dict[ast.AST, str]:
     return owner
 
 
-@pytest.mark.parametrize("path", [p for p in READ_FILES if p.name != "guard.py"], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [p for p in READ_FILES if _rel(p) != "guard.py"], ids=_rel)
 def test_read_package_has_no_other_way_to_the_socket(path: Path) -> None:
     """No raw socket writes, and no references to imaplib's command machinery other than direct calls."""
     tree = _tree(path)
@@ -70,13 +74,13 @@ def test_read_package_has_no_other_way_to_the_socket(path: Path) -> None:
         if not isinstance(node, ast.Attribute):
             continue
         where = f"{path.name}:{node.lineno}"
-        if node.attr in RAW_SOCKET and id(node) in called and (path.name, owner[node]) not in RAW_SOCKET_ALLOWED:
+        if node.attr in RAW_SOCKET and id(node) in called and (_rel(path), owner[node]) not in RAW_SOCKET_ALLOWED:
             pytest.fail(f"{where}: raw socket access .{node.attr}()")
         if node.attr in {"_simple_command", "_command", "xatom"} and id(node) not in called:
             pytest.fail(f"{where}: .{node.attr} referenced without being called (aliasing)")
 
 
-@pytest.mark.parametrize("path", [p for p in READ_FILES if p.name != "guard.py"], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [p for p in READ_FILES if _rel(p) != "guard.py"], ids=_rel)
 def test_read_package_sends_only_read_commands(path: Path) -> None:
     for node in ast.walk(_tree(path)):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):

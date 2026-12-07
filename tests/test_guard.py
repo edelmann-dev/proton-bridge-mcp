@@ -653,8 +653,9 @@ def _assert_only_reads(lines: list[tuple[str | None, str]]) -> None:
 
 
 @pytest.mark.parametrize("cls", [GuardedIMAP4, TriageIMAP4])
-def test_unbound_imaplib_methods_send_only_reads(bridge, cls) -> None:
+def test_unbound_imaplib_methods_send_only_reads(bridge, cls, monkeypatch) -> None:
     """Bypass the stubs: call imaplib's own implementation of every refused method; _command must hold."""
+    monkeypatch.setattr(imaplib, "Commands", dict(imaplib.Commands))  # xatom() registers its name globally
     bridge.add("a message")
     g = _connect(bridge, cls)
     try:
@@ -712,3 +713,69 @@ def test_login_through_imaplib_on_a_live_session(bridge, user: str, password: st
         assert all("SELECT" not in line for _, line in bridge.log)
     finally:
         g.shutdown()
+
+
+# -- review round 2 ------------------------------------------------------------------------
+
+
+class _Sneaky(str):
+    def __str__(self) -> str:
+        return "(BODY[])"
+
+
+def test_str_subclasses_and_non_ascii_lookalikes_refused() -> None:
+    g = ro("INBOX")
+    with pytest.raises(CommandRefused, match="unsupported type"):
+        g._check_args("UID", ("FETCH", "1", _Sneaky("(UID)")))
+    for args in [("FETCH", "1", "(UID FLAGſ)"), ("SEARCH", "UNſEEN"), ("ſEARCH", "ALL")]:
+        with pytest.raises(CommandRefused, match="not ASCII"):
+            g._check_args("UID", args)
+    with pytest.raises(CommandRefused, match="unsupported type"):
+        g._check_args("EXAMINE", (b'"INBOX"',))  # bytes only for LOGIN
+
+
+def test_login_needs_a_verified_tls_context(bridge) -> None:
+    g = GuardedIMAP4("127.0.0.1", bridge.port, timeout=5)
+    try:
+        g.starttls()  # imaplib's default context does not verify the certificate
+        before = len(bridge.log)
+        with pytest.raises(CommandRefused, match="verified TLS"):
+            g.login(FakeBridge.USER, FakeBridge.PASSWORD)
+        assert len(bridge.log) == before
+    finally:
+        g.shutdown()
+
+
+@pytest.mark.parametrize("cls", [GuardedIMAP4, TriageIMAP4])
+def test_imaplib_mutators_with_real_arguments_are_refused(bridge, cls, monkeypatch) -> None:
+    """imaplib's own bodies of the mutating methods, with arguments they accept, on a live session."""
+    monkeypatch.setattr(imaplib, "Commands", dict(imaplib.Commands))
+    bridge.add("a message")
+    g = _connect(bridge, cls)
+    g.state = "SELECTED"  # as Session does after EXAMINE, so imaplib's own state checks let the calls through
+    try:
+        g.capabilities = (*g.capabilities, "ENABLE")
+        before = len(bridge.log)
+        calls = [
+            lambda: imaplib.IMAP4.uid(g, "STORE", "1", "+FLAGS", "(\\Deleted)"),
+            lambda: imaplib.IMAP4.uid(g, "MOVE", "1", '"Trash"'),
+            lambda: imaplib.IMAP4.uid(g, "COPY", "1", '"Labels/Work"'),
+            lambda: imaplib.IMAP4.uid(g, "EXPUNGE", "1"),
+            lambda: imaplib.IMAP4.append(g, "INBOX", "(\\Seen)", None, b"Subject: x\r\n\r\nx"),
+            lambda: imaplib.IMAP4.enable(g, "UTF8=ACCEPT"),
+            lambda: imaplib.IMAP4.xatom(g, "XCUSTOM", "1"),
+        ]
+        if hasattr(imaplib.IMAP4, "idle"):
+
+            def idle() -> None:
+                with imaplib.IMAP4.idle(g):
+                    pass
+
+            calls.append(idle)
+        for call in calls:
+            with pytest.raises(CommandRefused):
+                call()
+            assert g.literal is None
+        assert len(bridge.log) == before
+    finally:
+        g.logout()

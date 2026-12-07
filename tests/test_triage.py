@@ -483,3 +483,24 @@ def test_write_session_needs_triage_mode(bridge):
 
     with pytest.raises(MailError, match="triage mode"):
         WriteSession(make_cfg(bridge, Mode.READ_ONLY), bridge.cert_pem.decode(), password)
+
+
+def test_one_unparsable_message_is_skipped_and_the_batch_goes_on(bridge, triage, monkeypatch):
+    import proton_bridge_mcp_triage.tools as triage_tools
+
+    mailer, _ = triage
+    gids = [bridge.add("fine one"), bridge.add("POISON"), bridge.add("fine two")]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    real = triage_tools.parse_headers
+
+    def parse(raw: bytes):
+        if b"POISON" in raw:
+            raise ValueError("crafted")
+        return real(raw)
+
+    monkeypatch.setattr(triage_tools, "parse_headers", parse)
+    res = mailer.mark_read(refs)
+    by_uid = {r["ref"]["uid"]: r for r in res["results"]}
+    assert [by_uid[r.uid]["outcome"] for r in refs] == ["changed", "skipped", "changed"]
+    assert "could not be parsed" in by_uid[refs[1].uid]["reason"]
+    assert bridge.msgs[gids[1]].seen is False

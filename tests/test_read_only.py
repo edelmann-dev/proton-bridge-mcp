@@ -184,3 +184,39 @@ def test_unknown_folder(bridge, ro):
         mailer.search_messages(folder="Nope")
     with pytest.raises(MailError, match="container"):
         mailer.search_messages(folder="Labels")
+
+
+def test_one_unparsable_message_does_not_hide_the_others(bridge, ro, monkeypatch):
+    import proton_bridge_mcp.tools as read_tools
+
+    mailer, _ = ro
+    bridge.add("fine one")
+    bridge.add("POISON")
+    bridge.add("fine two")
+    real = read_tools.parse_headers
+
+    def parse(raw: bytes):
+        if b"POISON" in raw:
+            raise OverflowError("crafted")
+        return real(raw)
+
+    monkeypatch.setattr(read_tools, "parse_headers", parse)
+    res = mailer.search_messages()
+    assert res["returned"] == 3
+    unreadable = [m for m in res["messages"] if "unreadable" in m["untrusted"]]
+    assert len(unreadable) == 1 and "OverflowError" in unreadable[0]["untrusted"]["unreadable"]
+
+
+def test_unparsable_message_is_a_clear_error(bridge, ro):
+    mailer, _ = ro
+    nested = b"x"
+    for i in range(1500):
+        b = b"b%d" % i
+        nested = b'Content-Type: multipart/mixed; boundary="' + b + b'"\r\n\r\n--' + b + b"\r\n" + nested
+        nested += b"\r\n--" + b + b"--"
+    bridge.add("deep", body="ignored")
+    gid = next(iter(bridge.msgs))
+    bridge.msgs[gid].raw = b"From: a@example.test\r\nSubject: deep\r\nMIME-Version: 1.0\r\n" + nested
+    ref = MessageRef(**mailer.search_messages()["messages"][0]["ref"])
+    with pytest.raises(MailError, match="could not be parsed"):
+        mailer.read_message(ref)

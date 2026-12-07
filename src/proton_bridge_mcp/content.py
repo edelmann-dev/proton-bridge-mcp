@@ -88,7 +88,7 @@ def _decode_header_value(value: Any) -> str:
             cs = charset if charset and charset != "unknown-8bit" else "utf-8"
             try:
                 out.append(chunk.decode(cs, "replace"))
-            except (LookupError, UnicodeError):
+            except (LookupError, UnicodeError, ValueError):  # unknown or malformed charset (e.g. with NUL)
                 out.append(chunk.decode("utf-8", "replace"))
         else:
             chunk = _NON_ESCAPE_SURROGATE_RE.sub("\ufffd", chunk)
@@ -121,7 +121,7 @@ def header_summary(msg: Message) -> dict[str, Any]:
     if date_raw:
         try:
             iso = parsedate_to_datetime(str(date_raw)).isoformat()
-        except (TypeError, ValueError, IndexError):
+        except Exception:  # noqa: BLE001 - any malformed date (incl. OverflowError on 3.12/3.13): keep the text
             iso = None
     return {
         "from": _addresses(msg.get("From")),
@@ -229,7 +229,7 @@ def _part_text(part: Message) -> str:
     charset = part.get_content_charset() or "utf-8"
     try:
         text = payload.decode(charset, "replace")
-    except (LookupError, UnicodeError):  # unknown charset, or one (e.g. idna) that rejects "replace"
+    except (LookupError, UnicodeError, ValueError):  # unknown, malformed, or rejects "replace" (e.g. idna)
         text = payload.decode("utf-8", "replace")
     return _no_surrogates(text)
 
@@ -241,7 +241,10 @@ def _filename(part: Message) -> str | None:
         value = part.get(header)
         if value is not None:
             tmp[header] = _decode_header_value(value)
-    name = tmp.get_filename()
+    try:
+        name = tmp.get_filename()
+    except Exception:  # noqa: BLE001 - crafted RFC 2231 parameters (unknown charset, ...): no usable name
+        return "(unreadable name)"
     return _clean_header(name) if name else None
 
 

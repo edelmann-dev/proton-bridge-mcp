@@ -125,16 +125,24 @@ class TriageMailer(Mailer):
             else:
                 valid.append(r)
         found: dict[int, _Target] = {}
+        unreadable: set[int] = set()
         wanted = {r.uid for r in valid}
         for m in s.fetch_headers(sorted(wanted)):
             if m.uid not in wanted:  # never act on a UID the caller didn't pass
                 continue
-            h = parse_headers(m.literal or b"")
             ref = MessageRef(folder=folder.name, uidvalidity=uidvalidity, uid=m.uid)
+            try:
+                h = parse_headers(m.literal or b"")
+            except Exception as e:  # noqa: BLE001 - one malformed message must not stop the others
+                unreadable.add(m.uid)
+                errors.append(_skip(ref, f"its headers could not be parsed ({type(e).__name__}); nothing was changed"))
+                continue
             found[m.uid] = _Target(
                 ref=ref, message_id=h["message_id"], gluon_id=h["gluon_id"], subject=h["subject"], flags=m.flags
             )
-        errors += [_skip(r, "no such UID in that folder") for r in valid if r.uid not in found]
+        errors += [
+            _skip(r, "no such UID in that folder") for r in valid if r.uid not in found and r.uid not in unreadable
+        ]
         return uidvalidity, found, errors
 
     @staticmethod

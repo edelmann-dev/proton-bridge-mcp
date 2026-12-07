@@ -114,14 +114,18 @@ class Mailer:
             m = fetched.get(uid)
             if m is None:
                 continue
-            headers = parse_headers(m.literal or b"")
+            try:
+                headers = parse_headers(m.literal or b"")
+                untrusted: dict[str, Any] = {k: headers[k] for k in ("from", "to", "subject", "date", "message_id")}
+            except Exception as e:  # noqa: BLE001 - one malformed message must not hide the others
+                untrusted = {"unreadable": f"the headers could not be parsed ({type(e).__name__})"}
             messages.append(
                 {
                     "ref": _ref(f.name, uidvalidity, uid),
                     **_flags_state(m.flags),
                     "size_bytes": m.size,
                     "received": m.internaldate,
-                    "untrusted": {k: headers[k] for k in ("from", "to", "subject", "date", "message_id")},
+                    "untrusted": untrusted,
                 }
             )
         return {
@@ -146,7 +150,10 @@ class Mailer:
             m = s.fetch_full(ref.uid)
         if m is None or m.literal is None:
             raise MailError(f"no message with UID {ref.uid} in {ref.folder}")
-        parsed = parse_message(m.literal)
+        try:
+            parsed = parse_message(m.literal)
+        except Exception as e:  # noqa: BLE001 - e.g. RecursionError from absurd MIME nesting
+            raise MailError(f"the message could not be parsed ({type(e).__name__})") from None
         body, truncated = truncate(parsed.pop("body"), limit)
         nonce = new_nonce()
         return {

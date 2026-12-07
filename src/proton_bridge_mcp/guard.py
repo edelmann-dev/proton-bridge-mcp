@@ -184,9 +184,13 @@ class GuardedIMAP4(imaplib.IMAP4):
     def _check_args(self, name: str, args: tuple[Any, ...]) -> None:
         """Checks that apply to every command, in every build."""
         for n, arg in enumerate(args, 1):
-            if isinstance(arg, str):
+            # Exact types: imaplib encodes str with bytes(arg, "ascii"), so a str subclass with its own __str__,
+            # or non-ASCII lookalikes that pass .upper() and IGNORECASE checks, must never get this far.
+            if type(arg) is str:
+                if not arg.isascii():
+                    raise CommandRefused(f"argument {n} of {name} is not ASCII")
                 bad = _CONTROL_RE.search(arg) is not None
-            elif isinstance(arg, bytes):  # Python 3.14 quotes LOGIN arguments into bytes
+            elif type(arg) is bytes and name == "LOGIN":  # newer Pythons quote LOGIN arguments into bytes
                 bad = _CONTROL_BYTES_RE.search(arg) is not None
             else:
                 raise CommandRefused(f"argument {n} of {name} has an unsupported type")
@@ -213,6 +217,9 @@ class GuardedIMAP4(imaplib.IMAP4):
         if name == "LOGIN":
             if not isinstance(self.sock, ssl.SSLSocket):
                 raise CommandRefused("LOGIN before STARTTLS is not allowed")
+            ctx = self.sock.context
+            if ctx.verify_mode is not ssl.CERT_REQUIRED or not ctx.check_hostname:
+                raise CommandRefused("LOGIN needs a verified TLS connection (the pinned certificate)")
             if len(args) != 2:
                 raise CommandRefused("LOGIN takes a user name and a password")
             try:  # Python 3.12/early 3.13 pass str; later versions quote into bytes
@@ -271,7 +278,7 @@ class GuardedIMAP4(imaplib.IMAP4):
             self.literal = None
             raise
         self._note(name, args)
-        self.sent.append((name,) if name == "LOGIN" else (name, *(str(a) for a in args if a is not None)))
+        self.sent.append((name,) if name == "LOGIN" else (name, *(str(a) for a in args)))
         self._sending = True
         try:
             return super()._command(name, *args)  # type: ignore[misc, no-any-return]  # private imaplib API

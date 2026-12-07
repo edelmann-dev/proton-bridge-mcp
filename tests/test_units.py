@@ -401,3 +401,31 @@ def test_lone_surrogates_in_bodies_and_file_names_are_replaced():
     parsed = parse_message(raw)
     json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     assert "body" in parsed["body"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Date: Mon, 1 Jan 2024 00:00:00 -99999999999999999999",  # OverflowError on 3.12/3.13
+        b"Date: 99999999999999999999 Jan 2024 00:00:00 +0000",
+        b"Subject: =?x\x00y?Q?abc?=",  # NUL in an encoded-word charset
+        b"From: =?x\x00y?Q?abc?= <a@example.test>",
+    ],
+)
+def test_malformed_headers_never_raise(header: bytes):
+    raw = b"From: a@example.test\r\nSubject: s\r\n" + header + b"\r\n\r\nhi"
+    parse_message(raw)
+
+
+@pytest.mark.parametrize("param", [b"filename*=idna''x.pdf", b"filename*=undefined''x.pdf", b"name*=idna''x.pdf"])
+def test_crafted_rfc2231_file_names_never_raise(param: bytes):
+    (att,) = parse_message(_with_attachment_type(b"application/pdf", param))["attachments"]
+    assert att["filename"]
+
+
+def test_crafted_body_charset_never_raises():
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; charset*=utf-8''x%00y\r\n\r\nhello"
+    )
+    assert "hello" in parse_message(raw)["body"]
