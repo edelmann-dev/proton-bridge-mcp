@@ -12,7 +12,7 @@ from types import TracebackType
 from typing import Any, Self
 
 from .bridge import Folder, Kind, classify
-from .config import Config, require_loopback
+from .config import Config, nfc, require_loopback
 from .guard import GuardedIMAP4
 from .imap_text import mutf7_decode, parse_list_response, quote
 from .tls import check_peer, pinned_context
@@ -167,8 +167,26 @@ class Session:
             folders[name] = Folder(
                 name=name, wire=wire, kind=kind, selectable=kind is not Kind.CONTAINER, attributes=attrs
             )
+        allowed = self._readable_names()
+        self.unmatched_readable: list[str] = []  # configured names that match no mailbox (shown by status --check)
+        if allowed is not None:  # readable_folders: everything else is invisible, and the guard refuses it
+            inbox = any(n.upper() == "INBOX" for n in allowed)
+            wanted = {nfc(n) for n in allowed if n.upper() != "INBOX"}
+            folders = {
+                name: f
+                for name, f in folders.items()
+                if f.selectable and (nfc(name) in wanted or (f.kind is Kind.INBOX and inbox))
+            }
+            seen = {nfc(n) for n in folders}
+            configured = self.cfg.readable_folders or ()  # (labels the full build adds are reported separately)
+            self.unmatched_readable = sorted(n for n in configured if n.upper() != "INBOX" and nfc(n) not in seen)
         self._folders = folders
         self.conn.set_kinds({f.wire: f.kind for f in folders.values()})
+        self.conn.set_readable(None if allowed is None else frozenset(f.wire for f in folders.values()))
+
+    def _readable_names(self) -> set[str] | None:
+        """Folder names this session may see and read (None: all). The full build adds its allowed labels."""
+        return None if self.cfg.readable_folders is None else set(self.cfg.readable_folders)
 
     def folders(self) -> list[Folder]:
         return list(self._folders.values())
@@ -177,6 +195,8 @@ class Session:
         f = self._folders.get(name)
         if f is None and name.upper() == "INBOX":
             f = next((x for x in self._folders.values() if x.kind is Kind.INBOX), None)
+        if f is None:  # the same name in another Unicode normal form (NFC vs NFD)
+            f = next((x for x in self._folders.values() if nfc(x.name) == nfc(name)), None)
         if f is None:
             raise MailError(f"folder {name!r} does not exist (use list_folders to see the exact names)")
         if not f.selectable:
@@ -187,7 +207,8 @@ class Session:
         for f in self._folders.values():
             if f.kind is kind:
                 return f
-        raise MailError(f"Bridge shows no {kind.value} folder")
+        hint = " (or it isn't in readable_folders)" if self.cfg.readable_folders is not None else ""
+        raise MailError(f"Bridge shows no {kind.value} folder{hint}")
 
     def status(self, folder: Folder) -> dict[str, int]:
         typ, data = self.conn._simple_command("STATUS", quote(folder.wire), "(MESSAGES UNSEEN)")

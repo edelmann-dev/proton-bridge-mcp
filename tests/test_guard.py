@@ -26,6 +26,8 @@ from proton_bridge_mcp.guard import (
 )
 from proton_bridge_mcp.tls import pinned_context
 from proton_bridge_mcp_triage.guard import TriageIMAP4
+from proton_bridge_mcp_triage.rules import guard_policy
+from proton_bridge_mcp_triage.settings import WRITE_TOOLS
 
 from .fakebridge import FakeBridge
 
@@ -49,6 +51,7 @@ def _init[G: GuardedIMAP4](g: G, selected: str | None, writable: bool, uidvalidi
     g.selected_writable = writable
     g.selected_uidvalidity = uidvalidity if selected else None
     g.kinds = dict(KINDS)
+    g.readable = None
     g.sent = []
     g._sending = False
     g.literal = None
@@ -67,6 +70,7 @@ def tri(selected: str | None = None, writable: bool = True, uidvalidity: int = 7
     """A triage guard without a connection."""
     g = _init(TriageIMAP4.__new__(TriageIMAP4), selected, writable, uidvalidity)
     g._authorized = {}
+    g.policy = guard_policy(frozenset(WRITE_TOOLS), None)
     return g
 
 

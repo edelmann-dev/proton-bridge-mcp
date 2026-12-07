@@ -14,6 +14,7 @@ import ipaddress
 import os
 import stat
 import tomllib
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +55,19 @@ class ConfigError(Exception):
 
 
 CREDENTIAL_SOURCES = ("macos-keychain", "systemd-credential", "file")
+TOP_LEVEL_KEYS = frozenset(
+    {
+        "username",
+        "host",
+        "port",
+        "max_results",
+        "max_body_chars",
+        "cert_fingerprint",
+        "credential_source",
+        "credential_file",
+        "readable_folders",
+    }
+)
 
 
 def managed() -> bool:
@@ -119,6 +133,7 @@ class Config:
     cert_fingerprint: str = field(default="")
     credential_source: str | None = None  # None: the platform default (macos-keychain on macOS, none elsewhere)
     credential_file: str | None = None  # absolute path, for credential_source = "file"
+    readable_folders: tuple[str, ...] | None = None  # None: every folder; else only these (both builds)
     triage: Mapping[str, Any] = field(default_factory=dict)  # the [triage] table, only for the full build
 
     def __post_init__(self) -> None:
@@ -138,6 +153,19 @@ class Config:
                 raise ConfigError('credential_source = "file" needs credential_file, an absolute path')
         elif self.credential_file is not None:
             raise ConfigError('credential_file is only used with credential_source = "file"')
+        folders = self.readable_folders
+        if folders is not None and not (folders and all(isinstance(n, str) and valid_name(n) for n in folders)):
+            raise ConfigError("readable_folders must be a non-empty list of folder names (no control characters)")
+
+
+def valid_name(name: str) -> bool:
+    """A folder or label name as a config may list it: non-empty, no control characters or line breaks."""
+    return bool(name) and not any(ord(c) < 0x20 or ord(c) == 0x7F or c in "\u0085\u2028\u2029" for c in name)
+
+
+def nfc(name: str) -> str:
+    """Names compare in Unicode NFC, so a config and Bridge agree on how accented letters are encoded."""
+    return unicodedata.normalize("NFC", name)
 
 
 def _check_managed_owner(path: Path, st: os.stat_result, what: str) -> None:
@@ -234,6 +262,11 @@ def load_config(path: Path | None = None) -> Config:
     triage = raw.pop(TRIAGE_TABLE, {})
     if not isinstance(triage, dict):
         raise ConfigError(f"[{TRIAGE_TABLE}] must be a table")
+    misplaced = sorted(set(triage) & TOP_LEVEL_KEYS)
+    if misplaced:  # TOML puts everything after [triage] into it; the read-only build would never see them
+        raise ConfigError(
+            f"{', '.join(misplaced)} must be above the [{TRIAGE_TABLE}] line in the config, not inside it"
+        )
     if any("password" in k.lower() for k in (*raw, *triage)):
         raise ConfigError("passwords do not belong in the config file; the password comes from the credential source")
     if "mode" in raw:  # written by 0.1.x: move it into the [triage] table
@@ -243,17 +276,7 @@ def load_config(path: Path | None = None) -> Config:
         if "enabled" in triage:
             raise ConfigError(f"mode and [{TRIAGE_TABLE}] enabled are both set; keep only [{TRIAGE_TABLE}]")
         triage = {**triage, "enabled": legacy == "triage"}
-    known = {
-        "username",
-        "host",
-        "port",
-        "max_results",
-        "max_body_chars",
-        "cert_fingerprint",
-        "credential_source",
-        "credential_file",
-    }
-    unknown = set(raw) - known
+    unknown = set(raw) - TOP_LEVEL_KEYS
     if unknown:
         raise ConfigError(f"unknown config keys: {', '.join(sorted(unknown))}")
     return Config(
@@ -265,6 +288,7 @@ def load_config(path: Path | None = None) -> Config:
         cert_fingerprint=str(raw.get("cert_fingerprint", "")),
         credential_source=_opt_str(raw, "credential_source"),
         credential_file=_opt_str(raw, "credential_file"),
+        readable_folders=_opt_str_list(raw, "readable_folders"),
         triage=triage,
     )
 
@@ -274,6 +298,15 @@ def _int(raw: Mapping[str, Any], key: str, default: int) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise ConfigError(f"{key} must be a whole number")
     return value
+
+
+def _opt_str_list(raw: Mapping[str, Any], key: str) -> tuple[str, ...] | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigError(f"{key} must be a list of strings")
+    return tuple(value)
 
 
 def _opt_str(raw: Mapping[str, Any], key: str) -> str | None:
@@ -331,6 +364,8 @@ def _render(cfg: Config) -> str:
         text += f"credential_source = {_toml_str(cfg.credential_source)}\n"
     if cfg.credential_file is not None:
         text += f"credential_file = {_toml_str(cfg.credential_file)}\n"
+    if cfg.readable_folders is not None:
+        text += f"readable_folders = {_toml_value(list(cfg.readable_folders))}\n"
     if cfg.triage:
         text += (
             f"\n[{TRIAGE_TABLE}]\n"

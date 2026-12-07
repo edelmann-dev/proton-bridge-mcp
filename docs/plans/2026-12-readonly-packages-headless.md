@@ -297,7 +297,7 @@ distro updates don't patch the bundled runtime.
 | P1a ✅ | read/write separation in place; guard hardening (§3.2) incl. LOGIN; behavioural tests on 3.12–3.14; also (found in review) sanitized attachment content types, lone surrogates and malformed headers degrade per message, all Cc/Cf characters stripped from headers |
 | P1b ✅ | workspace + `proton-bridge-mcp-readonly` dist; `[triage]` config table; isolated entry points; two formulae with git-tag URLs; PSR dry run |
 | P2a ✅ | credential sources, managed mode, `pin --from-file`, logging/EOF hygiene; non-interactive `setup` |
-| P2b | `triage_tools`, `allowed_labels`, `readable_folders`, `audit_subjects` |
+| P2b ✅ | `triage_tools` (as `[triage] tools`), `allowed_labels`, `readable_folders`, `audit_subjects` |
 | Spike | measure runtime/package sizes; glibc floor; key compatibility matrix; socket-unit behaviour; ruleset + PSR; Pages cache windows |
 | P3a | release-flow restructure (§6), portable runtime, nfpm packages, signing (key + environment), attestations/SBOM, install-test matrix, runtime-update check |
 | P3b | `edelmann-dev/packages` publisher + Pages repos (apt, rpm), client docs |

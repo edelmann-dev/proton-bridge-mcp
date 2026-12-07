@@ -25,7 +25,7 @@ from proton_bridge_mcp.bridge import Kind
 from proton_bridge_mcp.guard import QUOTED_RE, CommandRefused, GuardedIMAP4, parse_uidset
 from proton_bridge_mcp.imap_text import unquote
 
-from .rules import MOVE_SOURCES, MOVE_TARGETS, NOT_WRITABLE
+from .rules import MOVE_SOURCES, MOVE_TARGETS, NO_WRITES, NOT_WRITABLE, GuardPolicy
 
 WRITE_UID_SUBCOMMANDS = frozenset({"STORE", "COPY", "MOVE", "EXPUNGE"})
 _STORE_FLAGS = frozenset({"(\\Seen)", "(\\Flagged)", "(\\Deleted)"})
@@ -36,7 +36,14 @@ class TriageIMAP4(GuardedIMAP4):
 
     def __init__(self, host: str, port: int, *, timeout: float = 30.0) -> None:
         self._authorized: dict[tuple[str, int], frozenset[int]] = {}
+        self.policy: GuardPolicy = NO_WRITES  # until the session sets the policy for the enabled tools
         super().__init__(host, port, timeout=timeout)
+
+    def set_policy(self, policy: GuardPolicy) -> None:
+        self.policy = policy
+
+    def _label_allowed(self, wire: str) -> bool:
+        return self.policy.labels is None or wire in self.policy.labels
 
     @contextmanager
     def authorize(self, mailbox_wire: str, uidvalidity: int, uids: Iterable[int]) -> Iterator[None]:
@@ -59,8 +66,15 @@ class TriageIMAP4(GuardedIMAP4):
         if name == "SELECT":
             if len(args) != 1 or not isinstance(args[0], str) or not QUOTED_RE.fullmatch(args[0]):
                 raise CommandRefused("SELECT takes exactly one quoted mailbox name")
-            if self._kind(unquote(args[0])) in (None, *NOT_WRITABLE):
+            wire = unquote(args[0])
+            kind = self._kind(wire)
+            if kind is None or kind in NOT_WRITABLE:
                 raise CommandRefused("SELECT (read-write) is not allowed for this mailbox")
+            if kind not in self.policy.select_kinds:
+                raise CommandRefused(f"SELECT of a {kind.value} mailbox is not needed by the enabled tools")
+            if kind is Kind.LABEL and not self.policy.select_any_label and not self._label_allowed(wire):
+                raise CommandRefused("this label is not in allowed_labels")
+            self._require_readable(args[0], "SELECT")
             return
         sub = str(args[0]).upper() if name == "UID" and args else ""
         if sub in WRITE_UID_SUBCOMMANDS:
@@ -92,14 +106,23 @@ class TriageIMAP4(GuardedIMAP4):
                 raise CommandRefused(f"UID STORE operation {op} is not allowed")
             if flags not in _STORE_FLAGS:
                 raise CommandRefused(f"UID STORE flags {flags} are not allowed")
+            if (op, flags) not in self.policy.store:
+                raise CommandRefused(f"UID STORE {op} {flags} is not needed by the enabled tools")
             if flags == "(\\Deleted)" and selected_kind is not Kind.LABEL:
                 raise CommandRefused("\\Deleted may only be set in a Labels/ mailbox (it removes the label)")
+            if flags == "(\\Deleted)" and not self._label_allowed(self.selected):
+                raise CommandRefused("this label is not in allowed_labels")
         elif sub == "COPY":
             if len(args) != 3 or not QUOTED_RE.fullmatch(str(args[2])):
                 raise CommandRefused("UID COPY takes a UID set and a quoted target mailbox")
             target = unquote(str(args[2]))
+            if not self.policy.copy_to_labels:
+                raise CommandRefused("UID COPY is not needed by the enabled tools")
             if self._kind(target) is not Kind.LABEL:
                 raise CommandRefused("UID COPY may only target a Labels/ mailbox (it adds a label)")
+            if not self._label_allowed(target):
+                raise CommandRefused("this label is not in allowed_labels")
+            self._require_readable(str(args[2]), "UID COPY")
         elif sub == "MOVE":
             if len(args) != 3 or not QUOTED_RE.fullmatch(str(args[2])):
                 raise CommandRefused("UID MOVE takes a UID set and a quoted target mailbox")
@@ -111,11 +134,18 @@ class TriageIMAP4(GuardedIMAP4):
             target_kind = self._kind(target)
             if target_kind not in MOVE_TARGETS:
                 raise CommandRefused(f"messages may not be moved into {target!r}")
+            if target_kind not in self.policy.move_targets:
+                raise CommandRefused(f"moves into a {target_kind.value} mailbox are not needed by the enabled tools")
+            self._require_readable(str(args[2]), "UID MOVE")
         elif sub == "EXPUNGE":
             if len(args) != 2:
                 raise CommandRefused("UID EXPUNGE takes exactly a UID set")
             if selected_kind is not Kind.LABEL:
                 raise CommandRefused("UID EXPUNGE is only allowed in a Labels/ mailbox (it removes the label)")
+            if not self.policy.expunge_in_labels:
+                raise CommandRefused("UID EXPUNGE is not needed by the enabled tools")
+            if not self._label_allowed(self.selected):
+                raise CommandRefused("this label is not in allowed_labels")
 
     def _note(self, name: str, args: tuple[Any, ...]) -> None:
         if name == "SELECT":

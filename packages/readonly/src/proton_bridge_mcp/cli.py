@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import __version__, credentials, keychain
+from .client import Session
 from .config import (
     CREDENTIAL_SOURCES,
     DEFAULT_HOST,
@@ -44,7 +45,9 @@ if TYPE_CHECKING:
     from mcp.server import MCPServer
 
 
-def _read_only_server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServer:
+def _read_only_server(
+    cfg: Config | None, pem: str | None, problem: str | None, *, read_only_build: bool = True
+) -> MCPServer:
     """The read-only server; with ``problem`` set, every call explains that setup is needed."""
     from .server import build_server
     from .tools import Mailer
@@ -56,7 +59,7 @@ def _read_only_server(cfg: Config | None, pem: str | None, problem: str | None) 
 
         return build_server(not_set_up, name=prog())
     assert cfg is not None and pem is not None
-    if cfg.triage.get("enabled") is True:
+    if read_only_build and cfg.triage.get("enabled") is True:
         logging.getLogger(__name__).warning(
             "config enables triage mode; this read-only build has no write tools and ignores [triage]"
         )
@@ -84,6 +87,10 @@ class Build:
     status_lines: Callable[[Config], list[str]] = _read_only_status
     status_tail: Callable[[Config], list[str]] = field(default=lambda cfg: [])
     setup_help: str = "interactive: pin Bridge's cert, store the password"
+    # setup/status --check: the session used for the login test (the full build's matches what it serves)
+    make_session: Callable[[Config, str], Session] = field(
+        default=lambda cfg, pem: Session(cfg, pem, credentials.provider(cfg))
+    )
     # serve: the MCP server for a loaded config, or for "not set up" (cfg/pem None, problem set)
     make_server: Callable[[Config | None, str | None, str | None], MCPServer] = _read_only_server
     # extra subcommands: called with the subparsers object
@@ -311,17 +318,15 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
         existing: Config | None = load_config()
     except ConfigError as e:
         existing = None
-        if config_path().exists():
-            if args.non_interactive:  # never replace a config unattended just because it can't be read
-                _err(f"The existing config can't be read ({e}). Fix or remove {config_path()} first.")
-                return 1
-            _err(f"warning: the existing config can't be read ({e}); setup will write a new one.")
+        if config_path().exists():  # never replace a config (and the limits in it) just because it can't be read
+            _err(f"The existing config can't be read ({e}). Fix {config_path()} (or remove it to start over).")
+            return 1
     if existing is not None:
         try:
             build.validate(existing)
-        except ConfigError as e:  # setup is how such a config gets repaired: start that part afresh
-            _err(f"warning: {e}; setup replaces the [triage] settings.")
-            existing = replace(existing, triage={})
+        except ConfigError as e:  # keep the user's limits: fixing a typo beats silently dropping them
+            _err(f"The existing config is invalid ({e}). Fix {config_path()} first.")
+            return 1
         try:
             check_writable(existing)  # before any prompt: never fail after the password step
         except ConfigError as e:
@@ -374,6 +379,7 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
         triage=triage,
         max_results=existing.max_results if existing else Config.max_results,
         max_body_chars=existing.max_body_chars if existing else Config.max_body_chars,
+        readable_folders=existing.readable_folders if existing else None,
         cert_fingerprint=fp,
         credential_source=None if source == credentials.default_source() and not args.credential_source else source,
         credential_file=cred_file,
@@ -394,7 +400,7 @@ def cmd_setup(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     else:
         # Test the new settings before they replace a working configuration.
         print("\nTesting the connection (read-only)...")
-        if _check(cfg, pem) != 0:
+        if _check(cfg, pem, build.make_session) != 0:
             kept = " (the password you just stored was kept)" if stored else ""
             _err(
                 f"The config and certificate were not saved{kept}. Check the Bridge username and password and run "
@@ -453,14 +459,20 @@ def cmd_pin(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check(cfg: Config, pem: str | None = None) -> int:
-    from .client import Session
+def _check(cfg: Config, pem: str | None = None, make_session: Callable[[Config, str], Session] | None = None) -> int:
+    make_session = make_session or READ_ONLY.make_session
 
     try:
         pem = pem if pem is not None else read_pinned_cert()
-        with Session(cfg, pem, credentials.provider(cfg)) as s:
+        with make_session(cfg, pem) as s:
             folders = [f for f in s.folders() if f.selectable]
+            unmatched = s.unmatched_readable
+            unmatched_labels = getattr(s, "unmatched_labels", [])
         print(f"OK: logged in to Bridge over pinned TLS; {len(folders)} folders and labels visible.")
+        if unmatched:
+            print(f"note: readable_folders entries that match no folder: {', '.join(unmatched)}")
+        if unmatched_labels:
+            print(f"note: allowed_labels entries that match no label: {', '.join(unmatched_labels)}")
         return 0
     except Exception as e:  # noqa: BLE001 - report any failure to the user
         from .server import user_error
@@ -480,6 +492,8 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
         return 1
     for line in build.status_lines(cfg):
         print(line)
+    if cfg.readable_folders is not None:
+        print(f"readable:  only {', '.join(cfg.readable_folders)}")
     print(f"bridge:    {cfg.host}:{cfg.port} (STARTTLS)")
     print(f"username:  {cfg.username}")
     if managed():
@@ -502,7 +516,7 @@ def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     for line in build.status_tail(cfg):
         print(line)
     if args.check:
-        return _check(cfg)
+        return _check(cfg, None, build.make_session)
     return 0
 
 
@@ -537,9 +551,11 @@ def _configure_logging() -> None:
 def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
     _configure_logging()
     log = logging.getLogger(__name__)
+    stage = "config"
     try:
         cfg = load_config()
         build.validate(cfg)
+        stage = "setup"
         credentials.source_of(cfg)
         pem = read_pinned_cert()
         _check_pin(cfg, pem)
@@ -550,7 +566,12 @@ def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
             log.error("managed mode: refusing to start: %s", e)
             return 1
         # Start anyway (read-only tools only), so Claude shows the server and each call explains what to do.
-        problem = f"{prog()} is not set up yet ({e}). Ask the user to run `{prog()} setup` in a terminal."
+        if stage == "config" and config_path().exists():
+            problem = f"{prog()}'s config is invalid ({e}). Ask the user to fix {config_path()}."
+        elif stage == "config" or isinstance(e, FileNotFoundError):
+            problem = f"{prog()} is not set up yet ({e}). Ask the user to run `{prog()} setup` in a terminal."
+        else:
+            problem = f"{prog()} can't start ({e}). Ask the user to fix this in a terminal."
         log.warning("%s", problem)
         server = build.make_server(None, None, problem)
     try:

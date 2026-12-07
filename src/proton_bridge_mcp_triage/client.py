@@ -7,11 +7,12 @@ from typing import Any
 
 from proton_bridge_mcp.bridge import Folder
 from proton_bridge_mcp.client import MailError, PasswordProvider, Session
-from proton_bridge_mcp.config import Config
+from proton_bridge_mcp.config import Config, nfc
 from proton_bridge_mcp.imap_text import quote
 
 from .guard import TriageIMAP4
-from .settings import Mode, mode_of
+from .rules import guard_policy
+from .settings import Mode, TriageSettings, settings_of
 
 GLUON_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _COPYUID_RE = re.compile(r"COPYUID (\d+) (\d+) (\d+)")
@@ -23,9 +24,25 @@ class WriteSession(Session):
     guard_class = TriageIMAP4
 
     def __init__(self, cfg: Config, pem: str, password_provider: PasswordProvider, *, timeout: float = 30.0) -> None:
-        if mode_of(cfg) is not Mode.TRIAGE:
+        self.settings: TriageSettings = settings_of(cfg)
+        if self.settings.mode is not Mode.TRIAGE:
             raise MailError("write sessions need triage mode, set in the local config by the user")
         super().__init__(cfg, pem, password_provider, timeout=timeout)
+
+    def _readable_names(self) -> set[str] | None:
+        names = super()._readable_names()
+        label_tools = self.settings.tools & {"add_label", "remove_label"}
+        if names is not None and self.settings.allowed_labels is not None and label_tools:
+            names |= self.settings.allowed_labels  # the labels it may set or remove are implicitly readable
+        return names
+
+    def _load_folders(self) -> None:
+        super()._load_folders()
+        labels = self.settings.allowed_labels
+        label_wires = None if labels is None else frozenset(f.wire for f in self.folders() if nfc(f.name) in labels)
+        seen = {nfc(f.name) for f in self.folders()}
+        self.unmatched_labels = [] if labels is None else sorted(n for n in labels if n not in seen)
+        self.conn.set_policy(guard_policy(self.settings.tools, label_wires))
 
     @property
     def conn(self) -> TriageIMAP4:
