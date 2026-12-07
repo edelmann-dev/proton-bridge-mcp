@@ -12,8 +12,8 @@ class ProtonBridgeMcpReadonly < Formula
   desc "Read-only MCP server for Proton Mail via Proton Mail Bridge (no write code)"
   homepage "https://github.com/edelmann-dev/proton-bridge-mcp"
   url "https://github.com/edelmann-dev/proton-bridge-mcp.git",
-      tag: "v0.3.0"
-  version "0.3.0"
+      tag: "v0.4.0"
+  version "0.4.0"
   license "MIT"
 
   depends_on "uv" => :build

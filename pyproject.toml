@@ -1,6 +1,6 @@
 [project]
 name = "proton-bridge-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local MCP server for Proton Mail via Proton Mail Bridge: read-only by default, opt-in reversible triage (full build)"
 authors = [{ name = "edelmann-dev" }]
 readme = "README.md"
@@ -11,7 +11,7 @@ dependencies = [
     # The read-only build from this repository at this release's tag (the release bumps both together). A direct
     # reference, not a name: pip/pipx would otherwise look the name up on PyPI, where this project doesn't publish.
     # uv resolves it from the workspace ([tool.uv.sources]).
-    "proton-bridge-mcp-readonly @ git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.3.0#subdirectory=packages/readonly",
+    "proton-bridge-mcp-readonly @ git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.4.0#subdirectory=packages/readonly",
     "mcp>=2.3,<3",
     "platformdirs>=4.14.9",
 ]

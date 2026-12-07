@@ -83,8 +83,8 @@ formulae, use the fallback, which installs the same tag with uv (dependencies ar
 install time instead of from the lock):
 
 ```sh
-uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.3.0  # full build, latest release tag
-uv tool install "git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.3.0#subdirectory=packages/readonly"  # read-only build
+uv tool install git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.4.0  # full build, latest release tag
+uv tool install "git+https://github.com/edelmann-dev/proton-bridge-mcp@v0.4.0#subdirectory=packages/readonly"  # read-only build
 ```
 
 (Commands installed with `uv tool` don't start Python isolated. `pipx install` with the same URLs works too, from release tags

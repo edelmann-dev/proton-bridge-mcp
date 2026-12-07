@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.4.0 (2026-12-07)
+
+### Features
+
+- Add limits for unattended use: readable folders, tools, labels, audit subjects
+  ([#17](https://github.com/edelmann-dev/proton-bridge-mcp/pull/17),
+  [`d54b7a2`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/d54b7a2a44a8060d8dad9870d0d455e824ed53d8))
+
+
 ## v0.3.0 (2026-12-07)
 
 ### Features
