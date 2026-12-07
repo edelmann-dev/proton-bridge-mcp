@@ -61,8 +61,9 @@ an existing label, move to an existing folder), with these limits:
   folders; never into Drafts, Sent, All Mail, Starred or a label. Drafts is never opened for writing.
 - After each change, one JSON line per message is appended to the audit log (`audit.jsonl` in the log directory)
   with timestamp, tool, folder, UIDVALIDITY, UID, Message-ID, subject, before/after state, outcome and the undo. No
-  bodies. A write is refused up front if the log isn't writable; if a single entry can't be written afterwards, the
-  tool result says so (`audit_error`), and a process killed between the change and the entry leaves no line.
+  bodies. A write is refused up front if the log isn't writable; if an entry can't be written afterwards because of an
+  I/O error, the tool result says so (`audit_error`); a process killed between the change and the entry leaves no
+  line.
 - Trash is reversible only until Proton's own Trash retention deletes the message. Deny `trash` if you don't need it.
 
 **Untrusted content.** Results put message-derived fields under `untrusted`; the body is wrapped in
@@ -103,7 +104,7 @@ is writable by your user):
 | A compromised **publisher** (maintainer account, CI) | A malicious update reaches users who upgrade | Full |
 | A local process **squatting Bridge's port** while Bridge is down | If it answers the one-time trust-on-first-use read in `setup`/`repin`, the server later sends it the password. Pin only while Bridge is running, and compare the fingerprint with Bridge's exported certificate | Same |
 | Someone who can **change the config or the pinned certificate** | Editing `config.toml` alone can switch on triage mode. Editing both `config.toml` (port, fingerprint) and the pinned certificate can point the server at another loopback listener, which then receives the password: everything, including sending | Full |
-| Theft of a disk that isn't encrypted | Offline tampering with this program and its config. Bridge's password and vault key sit in the macOS login Keychain: whoever cracks the login password gets full access | Full with the login password; the audit log (subjects, Message-IDs) is readable outright |
+| Theft of a disk that isn't encrypted | Offline tampering with this program and its config. Bridge's password and vault key sit in the macOS login Keychain: whoever cracks the login password gets full access | Full with the login password; the audit log (subjects, Message-IDs) is readable outright, as is anything your MCP client stored of what the agent read (transcripts, logs) |
 
 What follows from the table:
 
