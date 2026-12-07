@@ -303,8 +303,8 @@ The full threat model, with what each kind of adversary can and can't do, is in
   an allowlist per mode ([`guard.py`](src/proton_bridge_mcp/guard.py)) before it reaches the socket, with tests.
 - **Writes are opt-in, reversible, narrow and audited**: at most 25 exact message references per call, one JSON line
   per message in `audit.jsonl` with the undo. (Trash is reversible until Proton's Trash retention deletes it.)
-- **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers; common
-  control, bidi and zero-width characters are stripped from headers and attachment names. Text hidden in HTML with CSS is not
+- **Email is untrusted input**: message fields sit under `untrusted`, bodies are wrapped in nonce markers; Unicode
+  control and format characters (bidi, zero-width, ...) are stripped from headers and attachment names. Text hidden in HTML with CSS is not
   removed, and plain-text bodies are returned as written.
 - **Loopback only, TLS pinned** to Bridge's own certificate; **password in the macOS Keychain**, never in config,
   arguments, environment or logs; logs go to stderr only.

@@ -429,3 +429,9 @@ def test_crafted_body_charset_never_raises():
         b"Content-Type: text/plain; charset*=utf-8''x%00y\r\n\r\nhello"
     )
     assert "hello" in parse_message(raw)["body"]
+
+
+@pytest.mark.parametrize("ch", ["⁠", "­", "؜", "᠎", "⁤", "⁯", "\u0085", "‍"])
+def test_all_control_and_format_characters_stripped_from_headers(ch: str):
+    raw = f"From: a@example.test\r\nSubject: in{ch}voice\r\n\r\nhi".encode()
+    assert parse_message(raw)["subject"] == "invoice"

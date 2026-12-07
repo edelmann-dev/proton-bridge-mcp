@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import unicodedata
 from collections.abc import Iterator
 from email import policy
 from email.header import Header, decode_header
@@ -47,11 +48,10 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], True
 
 
-# Control characters, bidi overrides/isolates and zero-width characters can disguise text
-# (e.g. make "exe.pdf" read as "fdp.exe"); headers and file names never need them.
-_INVISIBLE_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
-
-
+# Control and format characters (Unicode categories Cc and Cf: C0/C1 controls, bidi overrides and isolates,
+# zero-width characters, word joiners, soft hyphens, ...) can disguise text, e.g. make "exe.pdf" read as
+# "fdp.exe"; headers and file names never need them. Line breaks and tabs become spaces.
+_TO_SPACE = {0x09: " ", 0x0A: " ", 0x0D: " ", 0x2028: " ", 0x2029: " "}
 # Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
 # as UTF-8, so they would break JSON output and the audit log: replace them.
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -66,7 +66,8 @@ def _no_surrogates(text: str) -> str:
 
 
 def _strip_invisible(text: str) -> str:
-    return _INVISIBLE_RE.sub("", text)
+    text = text.translate(_TO_SPACE)
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
 
 
 def _clean_header(value: Any) -> str:
