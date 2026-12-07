@@ -199,7 +199,7 @@ Formulae stay in this repo's tap and use the public git URL with the release tag
 tag: "vX.Y.Z"`), bumped by python-semantic-release in the release commit itself: no checksum cycle, no second commit;
 tags are immutable by ruleset. `proton-bridge-mcp-readonly` installs only the read-only package
 (`uv sync --frozen --package proton-bridge-mcp-readonly`); the full formula doesn't link the read-only binary. Shims run
-`python -I`. (Alternative, §14 D1: a separate tap repo with release tarballs.)
+`python -I`. (Rejected alternative, §14 D1: a separate tap repo with release tarballs.)
 
 ## 6. Release flow (CI/CD)
 
