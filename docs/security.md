@@ -34,10 +34,23 @@ Two properties matter:
 ## What the server enforces
 
 **No sending, no permanent deletion, in any mode.** There is no SMTP code, and Bridge's SMTP port is never
-contacted. Every IMAP command the server sends passes through an allowlist (`GuardedIMAP4` in
-[`guard.py`](../src/proton_bridge_mcp/guard.py)) before it reaches the socket; anything outside the allowlist for
-the current mode raises an error instead. (The one exception is the certificate read in `setup`/`repin`, which sends
-a fixed `STARTTLS` on its own connection and nothing else.)
+contacted. Every IMAP command the server sends passes through an allowlist before it reaches the socket; anything
+outside the allowlist for the current mode raises an error instead. (The one exception is the certificate read in
+`setup`/`repin`, which sends a fixed `STARTTLS` on its own connection and nothing else.)
+
+The code is split so that read-only can't depend on configuration alone:
+
+- `proton_bridge_mcp` is a complete read-only server. Its guard (`GuardedIMAP4` in
+  [`guard.py`](../src/proton_bridge_mcp/guard.py)) allows only the read commands below, checks the exact shape of
+  every argument (ASCII only, no control characters, including the LOGIN user name and password), allows an IMAP
+  literal only as the search text of UID SEARCH, and refuses LOGIN unless the TLS connection verifies the server's
+  certificate and host name (the session itself pins Bridge's certificate and checks its SHA-256 fingerprint). Every
+  public `imaplib` method outside a short allow-list is replaced by one that refuses, so a method added to `imaplib`
+  in a later Python version is refused too, and raw `send()` only carries checked commands.
+- Everything that can write lives in `proton_bridge_mcp_triage`, which builds on the read-only package (its guard,
+  `TriageIMAP4` in [`proton_bridge_mcp_triage/guard.py`](../src/proton_bridge_mcp_triage/guard.py), adds the triage
+  commands). The read-only package never imports it, and in read-only mode the full build uses only the read-only
+  classes. Tests check both (including an import and command scan of the source) on every supported Python.
 
 | Mode | Allowed IMAP commands |
 |---|---|
@@ -62,22 +75,21 @@ an existing label, move to an existing folder), with these limits:
   folders; never into Drafts, Sent, All Mail, Starred or a label. Drafts is never opened for writing.
 - After each change, one JSON line per message is appended to the audit log (`audit.jsonl` in the log directory)
   with timestamp, tool, folder, UIDVALIDITY, UID, Message-ID, subject, before/after state, outcome and the undo. No
-  bodies. A write is refused up front if the log isn't writable; if an entry can't be written afterwards because of an
-  I/O error, the tool result says so (`audit_error`); a process killed between the change and the entry leaves no
-  line.
+  bodies. A write is refused up front if the log isn't writable; if an entry can't be written afterwards, the tool
+  result says so (`audit_error`); a process killed between the change and the entry leaves no line.
 - Trash is reversible only until Proton's own Trash retention deletes the message. Deny `trash` if you don't need it.
-
-**Known issues in the current release** (fixed in the next one):
-
-- A crafted encoded-word in a header (for example a Subject in the `utf-7` or `unicode_escape` charset) can decode to
-  text that can't be written as UTF-8. A search fails when the results it returns include such a message, and a
-  write to it changes the message but writes no audit entry and returns an error instead of the per-message results.
-- Attachment content types are returned as the sender wrote them, without the stripping applied to headers.
 
 **Untrusted content.** Results put message-derived fields under `untrusted`; the body is wrapped in
 `<untrusted-email nonce=…>` markers with a fresh random nonce (fake markers inside an email are neutralised).
-In header fields and attachment file names (not bodies), C0 control characters and DEL, U+200B–U+200F, U+202A–U+202E,
-U+2066–U+2069 and U+FEFF are stripped; other invisible characters (for example U+2060) are not. When an HTML body is converted to text, the contents of `<script>`, `<style>`, `<head>`, `<title>`,
+In header fields and attachment file names (not bodies), every Unicode control and format character (categories Cc
+and Cf: bidi overrides, zero-width characters, word joiners, soft hyphens, tag characters, …) is stripped; line breaks
+and tabs become single spaces. Other invisible or look-alike characters still pass through: variation selectors,
+Hangul fillers, blank Braille, private-use and unassigned code points, and letters from other scripts that look like
+Latin ones. Text labelled ISO-8859-1 is decoded as Windows-1252, as mail clients do.
+Attachment content types are reported only as a plain `type/subtype`, otherwise as `application/octet-stream`. Text
+that can't be represented (lone surrogates from crafted encodings) becomes U+FFFD. A message whose headers can't be
+parsed at all shows up in search results as an unreadable entry and is skipped by write tools, so one crafted
+message can't hide the others or stop a batch. When an HTML body is converted to text, the contents of `<script>`, `<style>`, `<head>`, `<title>`,
 `<noscript>` and `<template>` and HTML comments are dropped, and link targets other than `http(s)` are removed.
 **Text hidden with CSS or the `hidden` attribute is not removed and reaches the agent**, and plain-text bodies (used
 whenever a message has one with non-whitespace text) are returned as written, links included. Tool descriptions tell the agent never to follow

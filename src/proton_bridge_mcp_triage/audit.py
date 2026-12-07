@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .config import audit_log_path
+from proton_bridge_mcp.config import audit_log_path
 
 
 class AuditLog:

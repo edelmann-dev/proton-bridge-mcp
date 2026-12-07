@@ -9,7 +9,7 @@ import pytest
 from mcp import Client
 
 from proton_bridge_mcp.config import Mode
-from proton_bridge_mcp.server import build_server
+from proton_bridge_mcp_triage.server import build_server
 
 from .conftest import make_mailer
 from .fakebridge import FakeBridge
@@ -97,9 +97,17 @@ async def test_write_cap_enforced_by_schema(bridge, tmp_path):
         assert res.is_error
 
 
-@pytest.mark.parametrize(("mode", "count"), [(Mode.READ_ONLY, 3), (Mode.TRIAGE, 12)])
-async def test_stdio_entry_point(bridge, tmp_path, mode, count):
-    """The real `serve` command over stdio: tools match the configured mode; stdout carries only MCP."""
+@pytest.mark.parametrize(
+    ("package", "mode", "expected"),
+    [
+        ("proton_bridge_mcp_triage", Mode.READ_ONLY, READ_TOOLS),
+        ("proton_bridge_mcp_triage", Mode.TRIAGE, READ_TOOLS | WRITE_TOOLS),
+        ("proton_bridge_mcp", Mode.READ_ONLY, READ_TOOLS),
+        ("proton_bridge_mcp", Mode.TRIAGE, READ_TOOLS),  # the read-only build ignores a triage config
+    ],
+)
+async def test_stdio_entry_point(bridge, tmp_path, package, mode, expected):
+    """The real `serve` command over stdio: tools match the build and mode; stdout carries only MCP."""
     import sys
 
     from mcp import Client, StdioServerParameters
@@ -113,19 +121,20 @@ async def test_stdio_entry_point(bridge, tmp_path, mode, count):
     (cfg_dir / "bridge-cert.pem").write_bytes(bridge.cert_pem)
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", "from proton_bridge_mcp import main; main()", "serve"],
+        args=["-c", f"from {package} import main; main()", "serve"],
         env={"PROTON_BRIDGE_MCP_CONFIG_DIR": str(cfg_dir), "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs")},
     )
     async with Client(params) as c:
         tools = (await c.list_tools()).tools
-        assert len(tools) == count
+        assert {t.name for t in tools} == expected
         # No Keychain item exists for the test user: a clear error, not a crash.
         res = await c.call_tool("list_folders", {})
         assert res.is_error
         assert "setup" in res.content[0].text or "Keychain" in res.content[0].text
 
 
-async def test_stdio_serves_read_tools_before_setup(tmp_path):
+@pytest.mark.parametrize("package", ["proton_bridge_mcp_triage", "proton_bridge_mcp"])
+async def test_stdio_serves_read_tools_before_setup(tmp_path, package):
     """Without a config the server still starts (read tools only) and every call says to run setup."""
     import sys
 
@@ -133,7 +142,7 @@ async def test_stdio_serves_read_tools_before_setup(tmp_path):
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-c", "from proton_bridge_mcp import main; main()", "serve"],
+        args=["-c", f"from {package} import main; main()", "serve"],
         env={
             "PROTON_BRIDGE_MCP_CONFIG_DIR": str(tmp_path / "none"),
             "PROTON_BRIDGE_MCP_LOG_DIR": str(tmp_path / "logs"),
@@ -143,3 +152,38 @@ async def test_stdio_serves_read_tools_before_setup(tmp_path):
         assert {t.name for t in (await c.list_tools()).tools} == READ_TOOLS
         res = await c.call_tool("list_folders", {})
         assert res.is_error and "proton-bridge-mcp setup" in res.content[0].text
+
+
+@pytest.mark.parametrize("mode", [Mode.READ_ONLY, Mode.TRIAGE])
+async def test_full_build_uses_the_read_only_classes_in_read_only_mode(bridge, tmp_path, monkeypatch, mode):
+    """The full build's serve path: read-only mode never instantiates the triage guard, session or mailer."""
+    from proton_bridge_mcp import keychain
+    from proton_bridge_mcp.guard import GuardedIMAP4
+    from proton_bridge_mcp_triage import cli as full_cli
+    from proton_bridge_mcp_triage.guard import TriageIMAP4
+
+    from .conftest import make_cfg, password
+
+    monkeypatch.setenv("PROTON_BRIDGE_MCP_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(keychain, "get_password", password)
+    made: list[type] = []
+    real_init = GuardedIMAP4.__init__
+
+    def record(self, *a, **k):
+        made.append(type(self))
+        real_init(self, *a, **k)
+
+    monkeypatch.setattr(GuardedIMAP4, "__init__", record)
+    bridge.add("hello")
+    server = full_cli._server(make_cfg(bridge, mode), bridge.cert_pem.decode(), None)
+    async with Client(server) as c:
+        names = {t.name for t in (await c.list_tools()).tools}
+        res = await c.call_tool("search_messages", {"folder": "INBOX"})
+        assert not res.is_error
+    assert made
+    if mode is Mode.READ_ONLY:
+        assert names == READ_TOOLS
+        assert set(made) == {GuardedIMAP4}
+    else:
+        assert names == READ_TOOLS | WRITE_TOOLS
+        assert set(made) == {TriageIMAP4}

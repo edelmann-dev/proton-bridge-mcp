@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from proton_bridge_mcp.client import MailError
-from proton_bridge_mcp.guard import TRIAGE_COMMANDS
+from proton_bridge_mcp.guard import READ_ONLY_COMMANDS
 from proton_bridge_mcp.tools import Mailer, MessageRef
 
 from .conftest import Sessions
@@ -25,7 +25,7 @@ def assert_invariants(bridge: FakeBridge, sessions: Sessions, given: dict[str, s
     """Only allowlisted commands, writes only to given UIDs (per mailbox), nothing ever perma-deleted."""
     selected: str | None = None
     for cmd in sessions.sent:
-        assert cmd[0] in TRIAGE_COMMANDS, cmd
+        assert cmd[0] in READ_ONLY_COMMANDS | {"SELECT"}, cmd
         if cmd[0] in ("SELECT", "EXAMINE"):
             selected = cmd[1].strip('"')
         if cmd[0] == "UID" and cmd[1] in ("STORE", "COPY", "MOVE", "EXPUNGE"):
@@ -390,7 +390,7 @@ def test_verification_failure_keeps_moves_and_undo(bridge, triage, monkeypatch):
 
 def test_connection_lost_mid_batch_reports_everything_and_stops(bridge, triage, monkeypatch):
     """A transport error after a write: no more commands; moved / in-flight / not attempted are all reported."""
-    from proton_bridge_mcp.client import Session
+    from proton_bridge_mcp_triage.client import WriteSession as Session
 
     mailer, sessions = triage
     gids = [bridge.add(f"m{i}") for i in range(3)]
@@ -420,7 +420,7 @@ def test_connection_lost_mid_batch_reports_everything_and_stops(bridge, triage, 
 
 
 def test_refused_write_is_failed_and_batch_continues(bridge, triage, monkeypatch):
-    from proton_bridge_mcp.client import Session
+    from proton_bridge_mcp_triage.client import WriteSession as Session
 
     mailer, _ = triage
     gids = [bridge.add(f"m{i}") for i in range(2)]
@@ -442,3 +442,84 @@ def test_error_before_any_write_is_raised(bridge, triage):
     gid = bridge.add("x")
     with pytest.raises(MailError, match="does not exist"):
         mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Nope")
+
+
+def test_crafted_subject_does_not_break_search_or_the_audit_log(bridge, triage):
+    """A lone surrogate from a crafted encoded-word: search works, every write is audited and reported."""
+    mailer, _ = triage
+    gids = [
+        bridge.add("Normal one"),
+        bridge.add("=?unicode_escape?Q?Invoice_=5Cud800?=", sender="Mallory <m@evil.test>"),
+        bridge.add("Normal two"),
+    ]
+    found = mailer.search_messages()
+    assert found["returned"] == 3
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    res = mailer.mark_read(refs)
+    assert [r["outcome"] for r in res["results"]] == ["changed"] * 3
+    assert not any("audit_error" in r for r in res["results"])
+    assert len(audit_lines(mailer)) == 3
+
+
+def test_any_audit_failure_is_reported_not_lost(bridge, triage, monkeypatch):
+    mailer, _ = triage
+    gids = [bridge.add("a"), bridge.add("b")]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+
+    def boom(entry):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr(mailer.audit, "write", boom)
+    res = mailer.mark_read(refs)
+    assert [r["outcome"] for r in res["results"]] == ["changed", "changed"]
+    assert all(r["audit_error"].endswith("UnicodeEncodeError") for r in res["results"])
+
+
+def test_write_session_needs_triage_mode(bridge):
+    from proton_bridge_mcp.config import Mode
+    from proton_bridge_mcp_triage.client import WriteSession
+
+    from .conftest import make_cfg, password
+
+    with pytest.raises(MailError, match="triage mode"):
+        WriteSession(make_cfg(bridge, Mode.READ_ONLY), bridge.cert_pem.decode(), password)
+
+
+def test_one_unparsable_message_is_skipped_and_the_batch_goes_on(bridge, triage, monkeypatch):
+    import proton_bridge_mcp_triage.tools as triage_tools
+
+    mailer, _ = triage
+    gids = [bridge.add("fine one"), bridge.add("POISON"), bridge.add("fine two")]
+    refs = [ref_of(bridge, mailer, "INBOX", g) for g in gids]
+    real = triage_tools.parse_headers
+
+    def parse(raw: bytes):
+        if b"POISON" in raw:
+            raise ValueError("crafted")
+        return real(raw)
+
+    monkeypatch.setattr(triage_tools, "parse_headers", parse)
+    res = mailer.mark_read(refs)
+    by_uid = {r["ref"]["uid"]: r for r in res["results"]}
+    assert [by_uid[r.uid]["outcome"] for r in refs] == ["changed", "skipped", "changed"]
+    assert "could not be parsed" in by_uid[refs[1].uid]["reason"]
+    assert bridge.msgs[gids[1]].seen is False
+
+
+def test_interrupted_label_removal_says_to_check_before_undoing(bridge, triage, monkeypatch):
+    """Connection lost after STORE +\\Deleted: the label may still be there, pending; add_label is not the undo."""
+    from proton_bridge_mcp_triage.client import WriteSession
+
+    mailer, _ = triage
+    gid = bridge.add("labelled", labels=("Labels/Work",))
+    ref = ref_of(bridge, mailer, "Labels/Work", gid)
+
+    def drop(self, uid):
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(WriteSession, "uid_expunge", drop)
+    (r,) = mailer.remove_label([ref])["results"]
+    assert r["outcome"] == "unverified"
+    assert set(r["undo"]) == {"check_first", "if_gone", "if_still_there"}
+    assert r["undo"]["if_gone"]["tool"] == "add_label"
+    assert "remove_label" in r["undo"]["if_still_there"]

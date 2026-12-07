@@ -179,14 +179,14 @@ def test_wrap_untrusted_neutralises_fake_markers():
 
 def test_bidi_and_zero_width_stripped_from_headers_and_filenames():
     raw = (
-        "From: Eve‮ <eve@example.test>\r\nSubject: inv​oice‮gpj.exe\r\nMIME-Version: 1.0\r\n"
+        "From: Eve\u202e <eve@example.test>\r\nSubject: inv\u200boice\u202egpj.exe\r\nMIME-Version: 1.0\r\n"
         'Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n'
-        '--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="a‮fdp.exe"\r\n\r\nxx\r\n--b--\r\n'
+        '--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="a\u202efdp.exe"\r\n\r\nxx\r\n--b--\r\n'
     ).encode()
     msg = parse_message(raw)
     assert msg["subject"] == "invoicegpj.exe"
     assert msg["attachments"][0]["filename"] == "afdp.exe"
-    assert "‮" not in msg["from"][0]
+    assert "\u202e" not in msg["from"][0]
 
 
 def test_html_to_text():
@@ -202,7 +202,7 @@ def test_encoded_words_and_8bit_headers():
 
 
 def test_audit_log_permissions(tmp_path: Path):
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     log = AuditLog(tmp_path / "logs" / "audit.jsonl")
     log.write({"tool": "x"})
@@ -254,7 +254,7 @@ def test_audit_write_loops_on_short_writes(tmp_path, monkeypatch):
     import json
     import os
 
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     real = os.write
     monkeypatch.setattr(os, "write", lambda fd, data: real(fd, data[:7]))
@@ -315,7 +315,7 @@ def test_audit_appends_from_several_processes_stay_whole(tmp_path):
 def _append_many(path: str, n: int) -> None:
     import os
 
-    from proton_bridge_mcp.audit import AuditLog
+    from proton_bridge_mcp_triage.audit import AuditLog
 
     real = os.write
     os.write = lambda fd, data: real(fd, data[:512])  # force short writes
@@ -340,3 +340,160 @@ def test_named_inline_multipart_is_metadata_but_named_root_is_body():
         b"--o\r\nContent-Type: text/plain\r\n\r\nroot body\r\n--o--\r\n"
     )
     assert "root body" in parse_message(root)["body"]
+
+
+def _with_attachment_type(ctype: bytes, filename: bytes = b'filename="f.bin"') -> bytes:
+    return (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+        b"--b\r\nContent-Type: " + ctype + b"\r\n"
+        b"Content-Disposition: attachment; " + filename + b"\r\n\r\nxx\r\n--b--\r\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "ctype",
+    [
+        b"application/x\x1b[31mevil",
+        b"application/" + b"y" * 3000,
+        b"application/=?utf-8?q?pdf_=E2=9C=85_verified?=",
+        b"application/pdf\xe2\x80\xae",
+    ],
+)
+def test_attachment_content_type_only_plain_mime_types(ctype: bytes):
+    (att,) = parse_message(_with_attachment_type(ctype))["attachments"]
+    assert att["content_type"] == "application/octet-stream"
+
+
+def test_attachment_content_type_kept_when_plain():
+    (att,) = parse_message(_with_attachment_type(b"application/vnd.ms-excel"))["attachments"]
+    assert att["content_type"] == "application/vnd.ms-excel"
+
+
+CRAFTED = [
+    "=?unicode_escape?Q?Invoice_=5Cud800?=",
+    "=?raw_unicode_escape?Q?Invoice_=5Cud800?=",
+    "=?utf-7?Q?Invoice_+2AA-?=",
+]
+
+
+@pytest.mark.parametrize("subject", CRAFTED)
+def test_lone_surrogates_from_encoded_words_are_replaced(subject: str):
+    import json
+
+    raw = f"From: Mallory {subject} <m@evil.test>\r\nSubject: {subject}\r\nMessage-ID: <{subject}@x>\r\n\r\nhi".encode()
+    parsed = parse_message(raw)
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")  # no lone surrogate survives
+    assert "Invoice" in parsed["subject"]
+
+
+def test_lone_surrogates_in_bodies_and_file_names_are_replaced():
+    import json
+
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b'--b\r\nContent-Type: text/plain; charset="unicode_escape"\r\n\r\nbody \\ud800 end\r\n'
+        b"--b\r\nContent-Type: application/octet-stream\r\n"
+        b"Content-Disposition: attachment; filename*=utf-7''a+2AA-b.bin\r\n\r\nxx\r\n--b--\r\n"
+    )
+    parsed = parse_message(raw)
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    assert "body" in parsed["body"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Date: Mon, 1 Jan 2024 00:00:00 -99999999999999999999",  # OverflowError on 3.12/3.13
+        b"Date: 99999999999999999999 Jan 2024 00:00:00 +0000",
+        b"Subject: =?x\x00y?Q?abc?=",  # NUL in an encoded-word charset
+        b"From: =?x\x00y?Q?abc?= <a@example.test>",
+    ],
+)
+def test_malformed_headers_never_raise(header: bytes):
+    name = header.split(b":", 1)[0]
+    base = [h for h in (b"From: a@example.test", b"Subject: s") if not h.startswith(name + b":")]
+    raw = b"\r\n".join([*base, header]) + b"\r\n\r\nhi"  # the malformed header is the only one of its name
+    parsed = parse_message(raw)
+    if name == b"Subject":
+        assert parsed["subject"]  # the malformed value was decoded (with a fallback), not skipped
+
+
+@pytest.mark.parametrize(
+    "ctype,disposition",
+    [
+        (b"application/pdf", b"filename*=idna''x.pdf"),
+        (b"application/pdf", b"filename*=undefined''x.pdf"),
+        (b"application/pdf; name*=idna''x.pdf", b"x=y"),
+    ],
+)
+def test_crafted_rfc2231_file_names_never_raise(ctype: bytes, disposition: bytes):
+    (att,) = parse_message(_with_attachment_type(ctype, disposition))["attachments"]
+    assert att["filename"] == "(unreadable name)"
+
+
+@pytest.mark.parametrize("param", [b"charset*=utf-8''x%00y", b"charset*=x\x00y''utf-8"])
+def test_crafted_body_charset_never_raises(param: bytes):
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; " + param + b"\r\n\r\nhello"
+    )
+    assert "hello" in parse_message(raw)["body"]
+
+
+@pytest.mark.parametrize(
+    "ch",
+    ["\u2060", "\u00ad", "\u061c", "\u180e", "\u2064", "\u206f", "\u200d", "\U000e0041", "\x1b", "\x7f"],
+)
+def test_all_control_and_format_characters_stripped_from_headers(ch: str):
+    raw = f"From: a@example.test\r\nSubject: in{ch}voice\r\n\r\nhi".encode()
+    assert parse_message(raw)["subject"] == "invoice"
+
+
+@pytest.mark.parametrize(
+    "subject,expected",
+    [
+        ("caf\u00e9 \u6f22\u5b57 \u2764\ufe0f", "caf\u00e9 \u6f22\u5b57 \u2764\ufe0f"),  # visible text survives
+        ("a\tb", "a b"),
+        ("a\u2028b", "a b"),
+        ("a\x85b", "a b"),
+        ("first part\r\n  second part", "first part second part"),  # folded header
+    ],
+)
+def test_header_text_survives_and_whitespace_folds(subject: str, expected: str):
+    raw = f"From: a@example.test\r\nSubject: {subject}\r\n\r\nhi".encode()
+    assert parse_message(raw)["subject"] == expected
+
+
+def test_latin1_labelled_windows_punctuation_is_kept():
+    raw = b"From: a@example.test\r\nSubject: =?iso-8859-1?Q?It=92s_=80100_=96_=93sale=94?=\r\n\r\nhi"
+    assert parse_message(raw)["subject"] == "It\u2019s \u20ac100 \u2013 \u201csale\u201d"
+    body = (
+        b"From: a@example.test\r\nSubject: s\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\n"
+        b"\x93quoted\x94 \xe9t\xe9"
+    )
+    assert parse_message(body)["body"] == "\u201cquoted\u201d \u00e9t\u00e9"
+
+
+def test_attachment_named_only_with_invisible_characters_stays_an_attachment():
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nvisible body\r\n"
+        b'--b\r\nContent-Type: text/plain; name="\xe2\x81\xa0"\r\n\r\nSECRET ATTACHMENT TEXT\r\n--b--\r\n'
+    )
+    parsed = parse_message(raw)
+    assert "SECRET" not in parsed["body"]
+    assert [a["filename"] for a in parsed["attachments"]] == ["(unnamed)"]
+
+
+def test_imap_dates_have_four_digit_years():
+    from datetime import date
+
+    from proton_bridge_mcp.client import imap_date
+    from proton_bridge_mcp.guard import check_search
+
+    assert imap_date(date(999, 1, 2)) == "02-Jan-0999"
+    check_search(("SINCE", imap_date(date(999, 1, 2))), False)

@@ -7,8 +7,10 @@ random nonce, so text inside an email can't fake the end of the envelope.
 
 from __future__ import annotations
 
+import codecs
 import re
 import secrets
+import unicodedata
 from collections.abc import Iterator
 from email import policy
 from email.header import Header, decode_header
@@ -47,20 +49,44 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], True
 
 
-# Control characters, bidi overrides/isolates and zero-width characters can disguise text
-# (e.g. make "exe.pdf" read as "fdp.exe"); headers and file names never need them.
-_INVISIBLE_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+# Control and format characters (Unicode categories Cc and Cf: C0/C1 controls, bidi overrides and isolates,
+# zero-width characters, word joiners, soft hyphens, ...) can disguise text, e.g. make "exe.pdf" read as
+# "fdp.exe"; headers and file names never need them. Line breaks and tabs become spaces.
+_TO_SPACE = dict.fromkeys((9, 10, 11, 12, 13, 133, 8232, 8233), " ")
+_SPACES_RE = re.compile(" {2,}")
+# Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
+# as UTF-8, so they would break JSON output and the audit log: replace them.
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")  # escapes parsed by re, not by Python
+# Surrogates other than surrogateescape's U+DC80..U+DCFF, which encode raw 8-bit header bytes.
+_NON_ESCAPE_SURROGATE_RE = re.compile(r"[\ud800-\udc7f\udd00-\udfff]")
+# A MIME type is two RFC 2045 tokens; anything else is reported as application/octet-stream.
+_MIME_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]{1,127}/[a-z0-9!#$&^_.+-]{1,127}")
+
+
+def _windows_charset(charset: str) -> str:
+    """Decode ISO-8859-1 as Windows-1252, as mail clients and browsers do (a common mislabel).
+
+    Real Latin-1 text decodes the same; mislabelled Windows text keeps its quotes, dashes and euro signs
+    instead of turning into C1 control characters (which are then stripped).
+    """
+    return "cp1252" if codecs.lookup(charset).name == "iso8859-1" else charset
+
+
+def _no_surrogates(text: str) -> str:
+    return _SURROGATE_RE.sub("\ufffd", text)
 
 
 def _strip_invisible(text: str) -> str:
-    return _INVISIBLE_RE.sub("", text)
+    text = text.translate(_TO_SPACE)
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    return _SPACES_RE.sub(" ", text)
 
 
 def _clean_header(value: Any) -> str:
     if value is None:
         return ""
     text = _decode_header_value(value)
-    return _strip_invisible(text).replace("\r", " ").replace("\n", " ").strip()[:MAX_HEADER_CHARS]
+    return _strip_invisible(text).strip()[:MAX_HEADER_CHARS]
 
 
 def _decode_header_value(value: Any) -> str:
@@ -68,19 +94,21 @@ def _decode_header_value(value: Any) -> str:
     try:
         parts = decode_header(value if isinstance(value, (str, Header)) else str(value))
     except Exception:  # noqa: BLE001 - malformed encoded-words: keep the raw text
-        return str(value)
+        return _no_surrogates(str(value))
     out = []
     for chunk, charset in parts:
         if isinstance(chunk, bytes):
             cs = charset if charset and charset != "unknown-8bit" else "utf-8"
             try:
-                out.append(chunk.decode(cs, "replace"))
-            except (LookupError, UnicodeError):
+                out.append(chunk.decode(_windows_charset(cs), "replace"))
+            except (LookupError, UnicodeError, ValueError):  # unknown or malformed charset (e.g. with NUL)
                 out.append(chunk.decode("utf-8", "replace"))
         else:
+            chunk = _NON_ESCAPE_SURROGATE_RE.sub("\ufffd", chunk)
             out.append(chunk.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
     # decode_header drops the whitespace between an encoded-word and plain text; rejoin sensibly.
-    return "".join(out) if len(parts) == 1 else " ".join(p.strip() for p in out)
+    text = "".join(out) if len(parts) == 1 else " ".join(p.strip() for p in out)
+    return _no_surrogates(text)
 
 
 def _addresses(value: Any) -> list[str]:
@@ -106,7 +134,7 @@ def header_summary(msg: Message) -> dict[str, Any]:
     if date_raw:
         try:
             iso = parsedate_to_datetime(str(date_raw)).isoformat()
-        except (TypeError, ValueError, IndexError):
+        except Exception:  # noqa: BLE001 - any malformed date (incl. OverflowError on 3.12/3.13): keep the text
             iso = None
     return {
         "from": _addresses(msg.get("From")),
@@ -211,11 +239,12 @@ def _part_text(part: Message) -> str:
     payload = part.get_payload(decode=True)
     if not isinstance(payload, bytes):
         return ""
-    charset = part.get_content_charset() or "utf-8"
     try:
-        return payload.decode(charset, "replace")
-    except (LookupError, UnicodeError):  # unknown charset, or one (e.g. idna) that rejects "replace"
-        return payload.decode("utf-8", "replace")
+        charset = part.get_content_charset() or "utf-8"  # may raise for a crafted RFC 2231 charset*=
+        text = payload.decode(_windows_charset(charset), "replace")
+    except (LookupError, UnicodeError, ValueError):  # unknown, malformed, or rejects "replace" (e.g. idna)
+        text = payload.decode("utf-8", "replace")
+    return _no_surrogates(text)
 
 
 def _filename(part: Message) -> str | None:
@@ -225,8 +254,20 @@ def _filename(part: Message) -> str | None:
         value = part.get(header)
         if value is not None:
             tmp[header] = _decode_header_value(value)
-    name = tmp.get_filename()
-    return _clean_header(name) if name else None
+    try:
+        name = tmp.get_filename()
+    except Exception:  # noqa: BLE001 - crafted RFC 2231 parameters (unknown charset, ...): no usable name
+        return "(unreadable name)"
+    if not name:
+        return None
+    # A name made only of stripped characters is still a name: the part stays an attachment.
+    return _clean_header(name) or "(unnamed)"
+
+
+def _content_type(part: Message) -> str:
+    """The part's MIME type if it is a plain type/subtype, else application/octet-stream (it is sender text)."""
+    ctype = part.get_content_type()
+    return ctype if _MIME_TYPE_RE.fullmatch(ctype) else "application/octet-stream"
 
 
 def _leaves(part: Message, *, root: bool = True) -> Iterator[Message]:
@@ -263,7 +304,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
                     {
                         "filename": _filename(part)
                         or ("(attached message)" if part.get_content_maintype() == "message" else "(unnamed)"),
-                        "content_type": ctype,
+                        "content_type": _content_type(part),
                         "size_bytes": len(part.as_bytes()),
                     }
                 )
@@ -277,7 +318,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
             attachments.append(
                 {
                     "filename": filename or "(unnamed)",
-                    "content_type": ctype,
+                    "content_type": _content_type(part),
                     "size_bytes": len(payload) if isinstance(payload, bytes) else None,
                 }
             )

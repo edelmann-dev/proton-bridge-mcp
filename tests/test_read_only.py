@@ -7,6 +7,7 @@ import json
 import pytest
 
 from proton_bridge_mcp.client import MailError
+from proton_bridge_mcp.config import Mode
 from proton_bridge_mcp.guard import READ_ONLY_COMMANDS
 from proton_bridge_mcp.tools import MessageRef
 
@@ -66,8 +67,31 @@ def test_list_search_read_leave_message_unread(bridge, ro):
     assert_no_mutation(bridge, sessions.sent)
 
 
-def test_read_only_has_no_write_path(bridge, ro):
-    mailer, sessions = ro
+WRITE_TOOLS = ("mark_read", "mark_unread", "flag", "unflag", "archive", "trash", "add_label", "remove_label")
+WRITE_PRIMITIVES = ("open", "uid_store", "uid_copy", "uid_move", "uid_expunge", "find_gluon_id")
+
+
+def test_read_only_build_has_no_write_path() -> None:
+    """The read-only Mailer and Session don't even have the methods."""
+    from proton_bridge_mcp.client import Session
+    from proton_bridge_mcp.tools import Mailer
+
+    assert not [t for t in (*WRITE_TOOLS, "move_to_folder") if hasattr(Mailer, t)]
+    assert not [p for p in WRITE_PRIMITIVES if hasattr(Session, p)]
+
+
+def test_full_build_in_read_only_mode_refuses_writes(bridge, tmp_path):
+    """The full build's TriageMailer with a read-only config refuses every write before connecting."""
+    from proton_bridge_mcp_triage.audit import AuditLog
+    from proton_bridge_mcp_triage.tools import TriageMailer
+
+    from .conftest import Sessions, make_cfg, password
+
+    cfg = make_cfg(bridge, Mode.READ_ONLY)
+    sessions = Sessions(cfg, bridge.cert_pem.decode())
+    mailer = TriageMailer(
+        cfg, bridge.cert_pem.decode(), password, audit=AuditLog(tmp_path / "a.jsonl"), session_factory=sessions
+    )
     bridge.add("x")
     ref = MessageRef(**mailer.search_messages()["messages"][0]["ref"])
     for call in (
@@ -160,3 +184,39 @@ def test_unknown_folder(bridge, ro):
         mailer.search_messages(folder="Nope")
     with pytest.raises(MailError, match="container"):
         mailer.search_messages(folder="Labels")
+
+
+def test_one_unparsable_message_does_not_hide_the_others(bridge, ro, monkeypatch):
+    import proton_bridge_mcp.tools as read_tools
+
+    mailer, _ = ro
+    bridge.add("fine one")
+    bridge.add("POISON")
+    bridge.add("fine two")
+    real = read_tools.parse_headers
+
+    def parse(raw: bytes):
+        if b"POISON" in raw:
+            raise OverflowError("crafted")
+        return real(raw)
+
+    monkeypatch.setattr(read_tools, "parse_headers", parse)
+    res = mailer.search_messages()
+    assert res["returned"] == 3
+    unreadable = [m for m in res["messages"] if "unreadable" in m["untrusted"]]
+    assert len(unreadable) == 1 and "OverflowError" in unreadable[0]["untrusted"]["unreadable"]
+
+
+def test_unparsable_message_is_a_clear_error(bridge, ro):
+    mailer, _ = ro
+    nested = b"x"
+    for i in range(1500):
+        b = b"b%d" % i
+        nested = b'Content-Type: multipart/mixed; boundary="' + b + b'"\r\n\r\n--' + b + b"\r\n" + nested
+        nested += b"\r\n--" + b + b"--"
+    bridge.add("deep", body="ignored")
+    gid = next(iter(bridge.msgs))
+    bridge.msgs[gid].raw = b"From: a@example.test\r\nSubject: deep\r\nMIME-Version: 1.0\r\n" + nested
+    ref = MessageRef(**mailer.search_messages()["messages"][0]["ref"])
+    with pytest.raises(MailError, match="could not be parsed"):
+        mailer.read_message(ref)

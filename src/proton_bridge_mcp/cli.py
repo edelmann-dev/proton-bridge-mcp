@@ -1,12 +1,19 @@
-"""Command line: ``serve`` (the MCP server, stdio), ``setup``, ``repin``, ``mode``, ``status``."""
+"""Command line: ``serve`` (the MCP server, stdio), ``setup``, ``repin``, ``status``.
+
+This is the read-only build's command line. The full build reuses it and passes a ``Build`` with its
+differences (the mode question in setup, the triage server, the ``mode`` command); this module never
+imports the full build.
+"""
 
 from __future__ import annotations
 
 import argparse
 import logging
 import sys
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import __version__, keychain
 from .config import (
@@ -16,7 +23,6 @@ from .config import (
     Config,
     ConfigError,
     Mode,
-    audit_log_path,
     cert_path,
     config_path,
     load_config,
@@ -24,6 +30,56 @@ from .config import (
     save_config,
 )
 from .tls import fetch_presented_cert, fingerprint_pem
+
+if TYPE_CHECKING:
+    from mcp.server import MCPServer
+
+
+def _read_only_server(cfg: Config | None, pem: str | None, problem: str | None) -> MCPServer:
+    """The read-only server; with ``problem`` set, every call explains that setup is needed."""
+    from .server import build_server
+    from .tools import Mailer
+
+    if problem is not None:
+
+        def not_set_up() -> Mailer:
+            raise ConfigError(problem)
+
+        return build_server(not_set_up)
+    assert cfg is not None and pem is not None
+    if cfg.mode is not Mode.READ_ONLY:
+        logging.getLogger(__name__).warning(
+            "config asks for %s mode; this read-only build has no write tools and ignores it", cfg.mode.value
+        )
+    mailer = Mailer(cfg, pem, keychain.get_password)
+    logging.getLogger(__name__).info("starting in read-only mode")
+    return build_server(lambda: mailer)
+
+
+def _read_only_status(cfg: Config) -> list[str]:
+    note = "" if cfg.mode is Mode.READ_ONLY else f" (config asks for {cfg.mode.value}; this build ignores it)"
+    return [f"mode:      read-only, this build has no write tools{note}"]
+
+
+@dataclass(frozen=True)
+class Build:
+    """What differs between the read-only build's command line and the full build's."""
+
+    # setup: choose the mode to save; None keeps the existing config's mode (read-only if new)
+    choose_mode: Callable[[Config | None], Mode] | None = None
+    # status: lines describing the mode, and lines printed last
+    status_lines: Callable[[Config], list[str]] = _read_only_status
+    status_tail: Callable[[Config], list[str]] = field(default=lambda cfg: [])
+    setup_help: str = "interactive: pin Bridge's cert, store the password"
+    # serve: the MCP server for a loaded config, or for "not set up" (cfg/pem None, problem set)
+    make_server: Callable[[Config | None, str | None, str | None], MCPServer] = _read_only_server
+    # extra subcommands: called with the subparsers object
+    add_commands: Callable[[argparse._SubParsersAction[argparse.ArgumentParser]], None] = field(
+        default=lambda sub: None
+    )
+
+
+READ_ONLY = Build()
 
 
 def _err(msg: str) -> None:
@@ -95,10 +151,10 @@ def _commit(cfg: Config, pem: str) -> None:
         except OSError as e:
             _err(f"warning: could not restore the previous certificate: {e}")
         raise
-    print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()} (mode: {cfg.mode.value})")
+    print(f"Pinned certificate: {cert_path()}\nConfig: {config_path()}")
 
 
-def cmd_setup(_: argparse.Namespace) -> int:
+def cmd_setup(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
     if not sys.stdin.isatty():
         _err("setup is interactive; run it in a terminal.")
         return 2
@@ -135,16 +191,15 @@ def cmd_setup(_: argparse.Namespace) -> int:
         )
         keychain.store_password_interactively(username)
 
-    triage = _yes(
-        "\nEnable triage mode? Claude could then mark read/unread, star, label, archive and move to Trash "
-        "(always reversible; never send, never delete permanently).",
-        default=existing.mode is Mode.TRIAGE if existing else False,
-    )
+    if build.choose_mode is not None:
+        mode = build.choose_mode(existing)
+    else:
+        mode = existing.mode if existing else Mode.READ_ONLY
     cfg = Config(
         username=username,
         host=host,
         port=port,
-        mode=Mode.TRIAGE if triage else Mode.READ_ONLY,
+        mode=mode,
         max_results=existing.max_results if existing else Config.max_results,
         max_body_chars=existing.max_body_chars if existing else Config.max_body_chars,
         cert_fingerprint=fp,
@@ -179,18 +234,6 @@ def cmd_repin(_: argparse.Namespace) -> int:
     return _check(replace(cfg, cert_fingerprint=fp, mode=Mode.READ_ONLY))
 
 
-def cmd_mode(args: argparse.Namespace) -> int:
-    try:
-        cfg = load_config()
-    except ConfigError as e:
-        _err(str(e))
-        return 1
-    new = Mode(args.mode)
-    save_config(replace(cfg, mode=new))
-    print(f"mode: {new.value} (restart Claude Desktop / start a new Claude Code session to apply)")
-    return 0
-
-
 def _check(cfg: Config, pem: str | None = None) -> int:
     from .client import Session
 
@@ -201,13 +244,13 @@ def _check(cfg: Config, pem: str | None = None) -> int:
         print(f"OK: logged in to Bridge over pinned TLS; {len(folders)} folders and labels visible.")
         return 0
     except Exception as e:  # noqa: BLE001 - report any failure to the user
-        from .server import _user_error
+        from .server import user_error
 
-        _err(f"Connection test failed: {_user_error(e)}")
+        _err(f"Connection test failed: {user_error(e)}")
         return 1
 
 
-def cmd_status(args: argparse.Namespace) -> int:
+def cmd_status(args: argparse.Namespace, build: Build = READ_ONLY) -> int:
     print(f"{APP_NAME} {__version__}")
     print(f"config:    {config_path()}")
     try:
@@ -215,7 +258,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     except ConfigError as e:
         print(f"           {e}")
         return 1
-    print(f"mode:      {cfg.mode.value}")
+    for line in build.status_lines(cfg):
+        print(line)
     print(f"bridge:    {cfg.host}:{cfg.port} (STARTTLS)")
     print(f"username:  {cfg.username}")
     pem_file = cert_path()
@@ -227,16 +271,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     else:
         print("cert:      not pinned; run setup")
     print(f"keychain:  {'password stored' if keychain.has_password(cfg.username) else 'no password stored; run setup'}")
-    print(f"audit log: {audit_log_path()}")
+    for line in build.status_tail(cfg):
+        print(line)
     if args.check:
         return _check(replace(cfg, mode=Mode.READ_ONLY))
     return 0
 
 
-def cmd_serve(_: argparse.Namespace) -> int:
-    from .server import build_server
-    from .tools import Mailer
-
+def cmd_serve(_: argparse.Namespace, build: Build = READ_ONLY) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
     log = logging.getLogger(__name__)
     try:
@@ -246,40 +288,32 @@ def cmd_serve(_: argparse.Namespace) -> int:
         # Start anyway (read-only tools only), so Claude shows the server and each call explains what to do.
         problem = f"{APP_NAME} is not set up yet ({e}). Ask the user to run `{APP_NAME} setup` in a terminal."
         log.warning("%s", problem)
-
-        def not_set_up() -> Mailer:
-            raise ConfigError(problem)
-
-        build_server(not_set_up, Mode.READ_ONLY).run("stdio")
+        build.make_server(None, None, problem).run("stdio")
         return 0
-    mailer = Mailer(cfg, pem, keychain.get_password)
-    log.info("starting in %s mode", cfg.mode.value)
-    build_server(lambda: mailer, cfg.mode).run("stdio")
+    build.make_server(cfg, pem, None).run("stdio")
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, build: Build = READ_ONLY) -> int:
     parser = argparse.ArgumentParser(prog=APP_NAME, description="Proton Mail (via Proton Mail Bridge) MCP server.")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run the MCP server on stdio (what Claude launches)").set_defaults(func=cmd_serve)
-    sub.add_parser("setup", help="interactive: pin Bridge's cert, store the password, choose the mode").set_defaults(
-        func=cmd_setup
-    )
+    sub.add_parser("setup", help=build.setup_help).set_defaults(func=cmd_setup)
     sub.add_parser(
         "repin", help="interactive: pin Bridge's certificate again after Bridge regenerated it"
     ).set_defaults(func=cmd_repin)
-    p_mode = sub.add_parser("mode", help="switch between read-only and triage")
-    p_mode.add_argument("mode", choices=[m.value for m in Mode])
-    p_mode.set_defaults(func=cmd_mode)
     p_status = sub.add_parser("status", help="show configuration and stored state (no secrets)")
     p_status.add_argument("--check", action="store_true", help="also log in to Bridge (read-only) to test")
     p_status.set_defaults(func=cmd_status)
+    build.add_commands(sub)
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help(sys.stderr)
         return 2
     try:
+        if args.func in (cmd_setup, cmd_status, cmd_serve):
+            return int(args.func(args, build))
         return int(args.func(args))
     except (KeyboardInterrupt, EOFError):
         _err("\naborted")
