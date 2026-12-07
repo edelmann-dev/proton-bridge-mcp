@@ -183,6 +183,8 @@ class GuardedIMAP4(imaplib.IMAP4):
 
     def _check_args(self, name: str, args: tuple[Any, ...]) -> None:
         """Checks that apply to every command, in every build."""
+        if type(name) is not str:
+            raise CommandRefused("the command name has an unsupported type")
         for n, arg in enumerate(args, 1):
             # Exact types: imaplib encodes str with bytes(arg, "ascii"), so a str subclass with its own __str__,
             # or non-ASCII lookalikes that pass .upper() and IGNORECASE checks, must never get this far.
@@ -200,7 +202,7 @@ class GuardedIMAP4(imaplib.IMAP4):
         if literal is not None:
             if not (name == "UID" and args and str(args[0]).upper() == "SEARCH"):
                 raise CommandRefused(f"{name} may not carry an IMAP literal")
-            if not isinstance(literal, bytes):
+            if type(literal) is not bytes:
                 raise CommandRefused("an IMAP literal must be bytes")
             if len(literal) > MAX_LITERAL_BYTES:
                 raise CommandRefused(f"search text is longer than {MAX_LITERAL_BYTES} bytes")

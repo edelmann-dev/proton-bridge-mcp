@@ -179,14 +179,14 @@ def test_wrap_untrusted_neutralises_fake_markers():
 
 def test_bidi_and_zero_width_stripped_from_headers_and_filenames():
     raw = (
-        "From: Eve‮ <eve@example.test>\r\nSubject: inv​oice‮gpj.exe\r\nMIME-Version: 1.0\r\n"
+        "From: Eve\u202e <eve@example.test>\r\nSubject: inv\u200boice\u202egpj.exe\r\nMIME-Version: 1.0\r\n"
         'Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n'
-        '--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="a‮fdp.exe"\r\n\r\nxx\r\n--b--\r\n'
+        '--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="a\u202efdp.exe"\r\n\r\nxx\r\n--b--\r\n'
     ).encode()
     msg = parse_message(raw)
     assert msg["subject"] == "invoicegpj.exe"
     assert msg["attachments"][0]["filename"] == "afdp.exe"
-    assert "‮" not in msg["from"][0]
+    assert "\u202e" not in msg["from"][0]
 
 
 def test_html_to_text():
@@ -417,21 +417,57 @@ def test_malformed_headers_never_raise(header: bytes):
     parse_message(raw)
 
 
-@pytest.mark.parametrize("param", [b"filename*=idna''x.pdf", b"filename*=undefined''x.pdf", b"name*=idna''x.pdf"])
-def test_crafted_rfc2231_file_names_never_raise(param: bytes):
-    (att,) = parse_message(_with_attachment_type(b"application/pdf", param))["attachments"]
-    assert att["filename"]
+@pytest.mark.parametrize(
+    "ctype,disposition",
+    [
+        (b"application/pdf", b"filename*=idna''x.pdf"),
+        (b"application/pdf", b"filename*=undefined''x.pdf"),
+        (b"application/pdf; name*=idna''x.pdf", b"x=y"),
+    ],
+)
+def test_crafted_rfc2231_file_names_never_raise(ctype: bytes, disposition: bytes):
+    (att,) = parse_message(_with_attachment_type(ctype, disposition))["attachments"]
+    assert att["filename"] == "(unreadable name)"
 
 
-def test_crafted_body_charset_never_raises():
+@pytest.mark.parametrize("param", [b"charset*=utf-8''x%00y", b"charset*=x\x00y''utf-8"])
+def test_crafted_body_charset_never_raises(param: bytes):
     raw = (
         b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
-        b"Content-Type: text/plain; charset*=utf-8''x%00y\r\n\r\nhello"
+        b"Content-Type: text/plain; " + param + b"\r\n\r\nhello"
     )
     assert "hello" in parse_message(raw)["body"]
 
 
-@pytest.mark.parametrize("ch", ["⁠", "­", "؜", "᠎", "⁤", "⁯", "\u0085", "‍"])
+@pytest.mark.parametrize(
+    "ch",
+    ["\u2060", "\u00ad", "\u061c", "\u180e", "\u2064", "\u206f", "\u200d", "\U000e0041", "\x1b", "\x7f"],
+)
 def test_all_control_and_format_characters_stripped_from_headers(ch: str):
     raw = f"From: a@example.test\r\nSubject: in{ch}voice\r\n\r\nhi".encode()
     assert parse_message(raw)["subject"] == "invoice"
+
+
+@pytest.mark.parametrize(
+    "subject,expected",
+    [
+        ("caf\u00e9 \u6f22\u5b57 \u2764\ufe0f", "caf\u00e9 \u6f22\u5b57 \u2764\ufe0f"),  # visible text survives
+        ("a\tb", "a b"),
+        ("a\u2028b", "a b"),
+        ("a\x85b", "a b"),
+        ("first part\r\n  second part", "first part second part"),  # folded header
+    ],
+)
+def test_header_text_survives_and_whitespace_folds(subject: str, expected: str):
+    raw = f"From: a@example.test\r\nSubject: {subject}\r\n\r\nhi".encode()
+    assert parse_message(raw)["subject"] == expected
+
+
+def test_latin1_labelled_windows_punctuation_is_kept():
+    raw = b"From: a@example.test\r\nSubject: =?iso-8859-1?Q?It=92s_=80100_=96_=93sale=94?=\r\n\r\nhi"
+    assert parse_message(raw)["subject"] == "It\u2019s \u20ac100 \u2013 \u201csale\u201d"
+    body = (
+        b"From: a@example.test\r\nSubject: s\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\n"
+        b"\x93quoted\x94 \xe9t\xe9"
+    )
+    assert parse_message(body)["body"] == "\u201cquoted\u201d \u00e9t\u00e9"

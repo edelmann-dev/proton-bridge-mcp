@@ -7,6 +7,7 @@ random nonce, so text inside an email can't fake the end of the envelope.
 
 from __future__ import annotations
 
+import codecs
 import re
 import secrets
 import unicodedata
@@ -51,7 +52,8 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
 # Control and format characters (Unicode categories Cc and Cf: C0/C1 controls, bidi overrides and isolates,
 # zero-width characters, word joiners, soft hyphens, ...) can disguise text, e.g. make "exe.pdf" read as
 # "fdp.exe"; headers and file names never need them. Line breaks and tabs become spaces.
-_TO_SPACE = {0x09: " ", 0x0A: " ", 0x0D: " ", 0x2028: " ", 0x2029: " "}
+_TO_SPACE = dict.fromkeys((9, 10, 11, 12, 13, 133, 8232, 8233), " ")
+_SPACES_RE = re.compile(" {2,}")
 # Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
 # as UTF-8, so they would break JSON output and the audit log: replace them.
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -61,20 +63,30 @@ _NON_ESCAPE_SURROGATE_RE = re.compile("[\ud800-\udc7f\udd00-\udfff]")
 _MIME_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]{1,127}/[a-z0-9!#$&^_.+-]{1,127}")
 
 
+def _windows_charset(charset: str) -> str:
+    """Decode ISO-8859-1 as Windows-1252, as mail clients and browsers do (a common mislabel).
+
+    Real Latin-1 text decodes the same; mislabelled Windows text keeps its quotes, dashes and euro signs
+    instead of turning into C1 control characters (which are then stripped).
+    """
+    return "cp1252" if codecs.lookup(charset).name == "iso8859-1" else charset
+
+
 def _no_surrogates(text: str) -> str:
     return _SURROGATE_RE.sub("\ufffd", text)
 
 
 def _strip_invisible(text: str) -> str:
     text = text.translate(_TO_SPACE)
-    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
+    return _SPACES_RE.sub(" ", text)
 
 
 def _clean_header(value: Any) -> str:
     if value is None:
         return ""
     text = _decode_header_value(value)
-    return _strip_invisible(text).replace("\r", " ").replace("\n", " ").strip()[:MAX_HEADER_CHARS]
+    return _strip_invisible(text).strip()[:MAX_HEADER_CHARS]
 
 
 def _decode_header_value(value: Any) -> str:
@@ -88,7 +100,7 @@ def _decode_header_value(value: Any) -> str:
         if isinstance(chunk, bytes):
             cs = charset if charset and charset != "unknown-8bit" else "utf-8"
             try:
-                out.append(chunk.decode(cs, "replace"))
+                out.append(chunk.decode(_windows_charset(cs), "replace"))
             except (LookupError, UnicodeError, ValueError):  # unknown or malformed charset (e.g. with NUL)
                 out.append(chunk.decode("utf-8", "replace"))
         else:
@@ -227,9 +239,9 @@ def _part_text(part: Message) -> str:
     payload = part.get_payload(decode=True)
     if not isinstance(payload, bytes):
         return ""
-    charset = part.get_content_charset() or "utf-8"
     try:
-        text = payload.decode(charset, "replace")
+        charset = part.get_content_charset() or "utf-8"  # may raise for a crafted RFC 2231 charset*=
+        text = payload.decode(_windows_charset(charset), "replace")
     except (LookupError, UnicodeError, ValueError):  # unknown, malformed, or rejects "replace" (e.g. idna)
         text = payload.decode("utf-8", "replace")
     return _no_surrogates(text)
