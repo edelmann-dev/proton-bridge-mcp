@@ -258,7 +258,10 @@ def _filename(part: Message) -> str | None:
         name = tmp.get_filename()
     except Exception:  # noqa: BLE001 - crafted RFC 2231 parameters (unknown charset, ...): no usable name
         return "(unreadable name)"
-    return _clean_header(name) if name else None
+    if not name:
+        return None
+    # A name made only of stripped characters is still a name: the part stays an attachment.
+    return _clean_header(name) or "(unnamed)"
 
 
 def _content_type(part: Message) -> str:

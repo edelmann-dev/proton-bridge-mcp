@@ -87,7 +87,7 @@ def parse_fetch(data: list[Any]) -> list[FetchedMessage]:
 
 def imap_date(d: date) -> str:
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    return f"{d.day:02d}-{months[d.month - 1]}-{d.year}"
+    return f"{d.day:02d}-{months[d.month - 1]}-{d.year:04d}"  # RFC 3501: date-year = 4DIGIT
 
 
 class Session:

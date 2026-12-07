@@ -504,3 +504,22 @@ def test_one_unparsable_message_is_skipped_and_the_batch_goes_on(bridge, triage,
     assert [by_uid[r.uid]["outcome"] for r in refs] == ["changed", "skipped", "changed"]
     assert "could not be parsed" in by_uid[refs[1].uid]["reason"]
     assert bridge.msgs[gids[1]].seen is False
+
+
+def test_interrupted_label_removal_says_to_check_before_undoing(bridge, triage, monkeypatch):
+    """Connection lost after STORE +\\Deleted: the label may still be there, pending; add_label is not the undo."""
+    from proton_bridge_mcp_triage.client import WriteSession
+
+    mailer, _ = triage
+    gid = bridge.add("labelled", labels=("Labels/Work",))
+    ref = ref_of(bridge, mailer, "Labels/Work", gid)
+
+    def drop(self, uid):
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(WriteSession, "uid_expunge", drop)
+    (r,) = mailer.remove_label([ref])["results"]
+    assert r["outcome"] == "unverified"
+    assert set(r["undo"]) == {"check_first", "if_gone", "if_still_there"}
+    assert r["undo"]["if_gone"]["tool"] == "add_label"
+    assert "remove_label" in r["undo"]["if_still_there"]

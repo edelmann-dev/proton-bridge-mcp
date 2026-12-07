@@ -533,6 +533,16 @@ def _connect(bridge: FakeBridge, cls: type[GuardedIMAP4]) -> GuardedIMAP4:
     return g
 
 
+def _sync(g: GuardedIMAP4, bridge: FakeBridge, before: int) -> list[tuple[str | None, str]]:
+    """Round-trip a NOOP, so every command sent earlier has reached the fake Bridge; return what came after
+    ``before``, without that NOOP."""
+    typ, _ = g.noop()
+    assert typ == "OK"
+    new = bridge.log[before:]
+    assert new and new[-1][1].upper() == "NOOP", new
+    return new[:-1]
+
+
 def _dummy_args(fn) -> list:
     """Placeholder positional arguments for every required parameter of an imaplib method."""
     params = list(inspect.signature(fn).parameters.values())[1:]  # skip self
@@ -560,11 +570,8 @@ def test_every_refused_method_raises_before_the_socket(bridge, cls) -> None:
                 getattr(g, name.upper())(*_dummy_args(getattr(imaplib.IMAP4, name)))
         with pytest.raises(CommandRefused):
             g.send(b"a1 STORE 1 +FLAGS (\\Deleted)\r\n")
-        assert len(bridge.log) == before, bridge.log[before:]
+        assert _sync(g, bridge, before) == []  # and the session still works
         assert bridge.perma_deleted == []
-        # The session still works afterwards.
-        typ, _ = g.noop()
-        assert typ == "OK"
     finally:
         g.logout()
 
@@ -587,7 +594,7 @@ def test_read_only_guard_refuses_writes_on_a_live_session(bridge) -> None:
         ]:
             with pytest.raises(CommandRefused):
                 g._simple_command(name, *args)
-        assert len(bridge.log) == before
+        assert _sync(g, bridge, before) == []
     finally:
         g.logout()
 
@@ -665,7 +672,7 @@ def test_unbound_imaplib_methods_send_only_reads(bridge, cls, monkeypatch) -> No
                 getattr(imaplib.IMAP4, name)(g, *_dummy_args(getattr(imaplib.IMAP4, name)))
             except (CommandRefused, imaplib.IMAP4.error, TypeError, ValueError):
                 pass
-        _assert_only_reads(bridge.log[before:])
+        _assert_only_reads(_sync(g, bridge, before))
         assert bridge.perma_deleted == []
         assert all(not m.seen and not m.flagged for m in bridge.msgs.values())
     finally:
@@ -709,7 +716,7 @@ def test_login_through_imaplib_on_a_live_session(bridge, user: str, password: st
         if refused is not None:
             assert password not in str(refused)
             assert user not in str(refused)
-            assert len(bridge.log) == before
+            assert _sync(g, bridge, before) == []
         assert all("SELECT" not in line for _, line in bridge.log)
     finally:
         g.shutdown()
@@ -741,7 +748,7 @@ def test_login_needs_a_verified_tls_context(bridge) -> None:
         before = len(bridge.log)
         with pytest.raises(CommandRefused, match="verified TLS"):
             g.login(FakeBridge.USER, FakeBridge.PASSWORD)
-        assert len(bridge.log) == before
+        assert _sync(g, bridge, before) == []
     finally:
         g.shutdown()
 
@@ -776,6 +783,6 @@ def test_imaplib_mutators_with_real_arguments_are_refused(bridge, cls, monkeypat
             with pytest.raises(CommandRefused):
                 call()
             assert g.literal is None
-        assert len(bridge.log) == before
+        assert _sync(g, bridge, before) == []
     finally:
         g.logout()

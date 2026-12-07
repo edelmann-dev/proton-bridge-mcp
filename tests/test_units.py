@@ -413,8 +413,12 @@ def test_lone_surrogates_in_bodies_and_file_names_are_replaced():
     ],
 )
 def test_malformed_headers_never_raise(header: bytes):
-    raw = b"From: a@example.test\r\nSubject: s\r\n" + header + b"\r\n\r\nhi"
-    parse_message(raw)
+    name = header.split(b":", 1)[0]
+    base = [h for h in (b"From: a@example.test", b"Subject: s") if not h.startswith(name + b":")]
+    raw = b"\r\n".join([*base, header]) + b"\r\n\r\nhi"  # the malformed header is the only one of its name
+    parsed = parse_message(raw)
+    if name == b"Subject":
+        assert parsed["subject"]  # the malformed value was decoded (with a fallback), not skipped
 
 
 @pytest.mark.parametrize(
@@ -471,3 +475,25 @@ def test_latin1_labelled_windows_punctuation_is_kept():
         b"\x93quoted\x94 \xe9t\xe9"
     )
     assert parse_message(body)["body"] == "\u201cquoted\u201d \u00e9t\u00e9"
+
+
+def test_attachment_named_only_with_invisible_characters_stays_an_attachment():
+    raw = (
+        b"From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nvisible body\r\n"
+        b'--b\r\nContent-Type: text/plain; name="\xe2\x81\xa0"\r\n\r\nSECRET ATTACHMENT TEXT\r\n--b--\r\n'
+    )
+    parsed = parse_message(raw)
+    assert "SECRET" not in parsed["body"]
+    assert [a["filename"] for a in parsed["attachments"]] == ["(unnamed)"]
+
+
+def test_imap_dates_have_four_digit_years():
+    from datetime import date
+
+    from proton_bridge_mcp.client import imap_date
+    from proton_bridge_mcp.guard import check_search
+
+    assert imap_date(date(999, 1, 2)) == "02-Jan-0999"
+    check_search(("SINCE", imap_date(date(999, 1, 2))), False)

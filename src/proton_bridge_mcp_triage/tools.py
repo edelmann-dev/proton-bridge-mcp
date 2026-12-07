@@ -546,12 +546,22 @@ class TriageMailer(Mailer):
                         if s.open(lf, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {lf.name} changed during the call")
                     had_deleted = "\\deleted" in {f.lower() for f in t.flags}
+                    # If the call stops part-way, the label may be gone, or still there with \Deleted set
+                    # (removal pending), in which case add_label would only report "unchanged".
+                    uncertain_undo = {
+                        "check_first": f"Search {lf.name} for this message.",
+                        "if_gone": undo,
+                        "if_still_there": (
+                            "It may be marked \\Deleted (removal pending): call remove_label on it again to finish "
+                            "the removal. add_label would report it unchanged."
+                        ),
+                    }
                     b.wrote = True
                     b.inflight = self._inflight(
                         "remove_label",
                         t,
                         {"has_label": True},
-                        undo,
+                        uncertain_undo,
                         label=lf.label_name,
                     )
                     # In a Labels/ mailbox Bridge maps EXPUNGE to "remove this label" (never a deletion).
@@ -576,7 +586,7 @@ class TriageMailer(Mailer):
                                             "unverified",
                                             {"has_label": True},
                                             None,
-                                            undo,
+                                            uncertain_undo,
                                             label=lf.label_name,
                                             error=f"{expunge_error}; and \\Deleted could not be cleared: {_err(e2)}",
                                         )
