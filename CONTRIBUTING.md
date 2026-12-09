@@ -33,8 +33,11 @@ Live tests against a real Bridge are opt-in and only for maintainers' own test m
   (`feat:`, `fix:`, `docs:`, …); releases are generated from them.
 - Keep PRs focused; include tests for behaviour changes; update the docs when behaviour changes.
 - Workflows on PRs from forks run only after a maintainer approves them. PRs from forks never receive secrets.
-- Every PR is checked by CI (lint, format, types, tests, dependency audit, secret scan, workflow lint) and reviewed
-  before merge.
+- Every PR is checked by CI (lint, format, types, tests, dependency audit, dependency review, secret scan, workflow
+  lint, CodeQL) and reviewed before merge. These checks are required on `main`. Their names include the Python test
+  matrix (`test (py3.12)` …): when the matrix changes, update the `main` ruleset's required checks first, or PRs
+  wait forever for a check that no longer runs.
+- Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

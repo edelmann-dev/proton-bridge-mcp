@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   pip-audit:
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +39,7 @@ jobs:
           uvx --from pip-audit==2.10.1 pip-audit --strict --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements.txt"
 
   gitleaks:
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       GITLEAKS_VERSION: 8.30.1
@@ -60,7 +60,7 @@ jobs:
         run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner -v .'
 
   zizmor:
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

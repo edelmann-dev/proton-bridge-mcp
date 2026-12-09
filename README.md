@@ -1,5 +1,7 @@
 # proton-bridge-mcp
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/edelmann-dev/proton-bridge-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/edelmann-dev/proton-bridge-mcp)
+
 > **Not affiliated with or endorsed by Proton AG.** Proton, Proton Mail and Proton Mail Bridge are trademarks of
 > Proton AG. This is an independent, community project that talks to the Bridge app you run yourself.
 
@@ -411,17 +413,24 @@ action, checks it in Proton and the audit log, and undoes it.
 ### Project lifecycle
 
 - CI (`.github/workflows/ci.yml`): lint, format, mypy (strict) and tests on Python 3.12–3.14 for every
-  push and PR, on Blacksmith runners.
+  push and PR, on GitHub-hosted runners.
 - Security (`security.yml`): pip-audit of `uv.lock`, gitleaks over full history, zizmor on workflows;
-  on PRs, on `main` and weekly. Dependabot (weekly, with a cooldown) for Python and GitHub Actions;
+  on PRs, on `main` and weekly. Dependency review (`dependency-review.yml`) fails a PR that adds a dependency or
+  action with a known vulnerability of moderate severity or higher (for Python dependencies, pip-audit also fails on any known vulnerability). CodeQL code scanning and secret scanning with push protection are on. OpenSSF Scorecard
+  (`scorecard.yml`) rates the repository weekly and on `main` (badge above). Dependabot (weekly, with a cooldown) for Python and GitHub Actions;
   Dependabot alerts and security updates are on.
 - Releases (`release.yml`): on every push to `main`, python-semantic-release reads the Conventional
   Commits since the last tag (`feat` → minor, `fix`/`perf` → patch), and if a release is due bumps
   both pyprojects (and the full build's reference to the read-only build's tag), `uv.lock`, both formulae and the
   uv lines above, updates `CHANGELOG.md`, commits
-  `chore(release): vX.Y.Z`, tags it and publishes the GitHub release. (No release PR: the org doesn't
-  allow GitHub Actions to open pull requests.)
+  `chore(release): vX.Y.Z`, tags it and publishes the GitHub release, as a dedicated release GitHub App (the
+  only actor allowed to push to `main` directly; its key is usable only from `main`). (No release PR: the org
+  doesn't allow GitHub Actions to open pull requests.) Releases are immutable, and `v*` tags can't be moved or
+  deleted.
+- `main` takes changes only through pull requests with green CI (the checks above, plus no new high-severity
+  CodeQL alerts); it can't be force-pushed or deleted.
 - Workflows on pull requests from forks run only after a maintainer approves them, and never receive secrets.
-- Actions allow-list: only GitHub-owned actions and `astral-sh/setup-uv` may run, each pinned to a full commit SHA
+- Actions allow-list: only GitHub-owned actions, `astral-sh/setup-uv` and `ossf/scorecard-action` may run, each pinned
+  to a full commit SHA
   (enforced in the repository settings).
 - See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.

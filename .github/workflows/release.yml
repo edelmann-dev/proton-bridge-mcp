@@ -9,9 +9,17 @@
 #
 # Why not release-please: the edelmann-dev org doesn't allow GitHub Actions to
 # create pull requests, so a release-PR flow can't run with GITHUB_TOKEN.
-# The release commit is pushed with GITHUB_TOKEN and therefore triggers no
-# further workflow runs (no loops). Tests run again here so a release is never
-# cut from a red main.
+#
+# Why a GitHub App: main requires a PR and green checks (repository ruleset), and the
+# release commit is pushed straight to main. GITHUB_TOKEN can't be a ruleset bypass actor,
+# so the push, tag and release go through a dedicated org-owned app with contents:write on
+# this repository only; it is the ruleset's only bypass actor. Its private key lives in the
+# "release" environment, which only main can use. The token is minted after the tests, so it
+# doesn't exist while the test suite and its dependencies run; python-semantic-release (pinned)
+# does run with it and is trusted with that access. The token is revoked at job end.
+# Commits pushed by the app trigger workflows: the release commit re-runs this workflow,
+# which finds nothing new to release (no loop). Tests run here so a release is never cut
+# from a red main.
 
 name: release
 
@@ -28,10 +36,11 @@ concurrency:
 
 jobs:
   release:
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    environment: release
     permissions:
-      contents: write # commit the version bump, push the tag, create the release
+      contents: read # the push, tag and GitHub release use the app token below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,9 +54,16 @@ jobs:
         run: |
           uv sync --locked
           uv run pytest -q
+      - name: Mint a short-lived token for the release app
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
       - name: Release if the commits call for one
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           uvx --from python-semantic-release==10.7.0 semantic-release -v version
