@@ -415,8 +415,8 @@ action, checks it in Proton and the audit log, and undoes it.
 - CI (`.github/workflows/ci.yml`): lint, format, mypy (strict) and tests on Python 3.12–3.14 for every
   push and PR, on GitHub-hosted runners.
 - Security (`security.yml`): pip-audit of `uv.lock`, gitleaks over full history, zizmor on workflows;
-  on PRs, on `main` and weekly. Dependency review (`dependency-review.yml`) fails a PR that adds a vulnerable
-  dependency or action. CodeQL code scanning and secret scanning with push protection are on. OpenSSF Scorecard
+  on PRs, on `main` and weekly. Dependency review (`dependency-review.yml`) fails a PR that adds a dependency or
+  action with a known vulnerability of moderate severity or higher (pip-audit also fails on any known one). CodeQL code scanning and secret scanning with push protection are on. OpenSSF Scorecard
   (`scorecard.yml`) rates the repository weekly and on `main` (badge above). Dependabot (weekly, with a cooldown) for Python and GitHub Actions;
   Dependabot alerts and security updates are on.
 - Releases (`release.yml`): on every push to `main`, python-semantic-release reads the Conventional

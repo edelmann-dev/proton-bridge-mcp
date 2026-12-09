@@ -14,8 +14,9 @@
 # release commit is pushed straight to main. GITHUB_TOKEN can't be a ruleset bypass actor,
 # so the push, tag and release go through a dedicated org-owned app with contents:write on
 # this repository only; it is the ruleset's only bypass actor. Its private key lives in the
-# "release" environment, which only main can use. The token is minted after the tests, so
-# no bypass-capable token exists while third-party code runs, and it's revoked at job end.
+# "release" environment, which only main can use. The token is minted after the tests, so it
+# doesn't exist while the test suite and its dependencies run; python-semantic-release (pinned)
+# does run with it and is trusted with that access. The token is revoked at job end.
 # Commits pushed by the app trigger workflows: the release commit re-runs this workflow,
 # which finds nothing new to release (no loop). Tests run here so a release is never cut
 # from a red main.

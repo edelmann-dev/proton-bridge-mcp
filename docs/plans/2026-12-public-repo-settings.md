@@ -63,8 +63,9 @@ valid. Header comments that mention Blacksmith updated. Job names (= check names
 - job gets `environment: release` (secret only reachable from `main`, §3.3);
 - job `permissions: contents: read` (was `write`: the push, tag and GitHub release now go through the app token;
   checkout keeps `persist-credentials: false`);
-- new step **directly before the PSR step, after the tests** (so no bypass-capable token exists while third-party
-  code runs, and none is minted when tests fail):
+- new step **directly before the PSR step, after the tests** (so the bypass-capable token doesn't exist while the
+  test suite and its dependencies run, and none is minted when tests fail; the pinned PSR itself runs with it and is
+  trusted with that access):
   `actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0` with
   `client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}` (environment variable), `private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}`,
   `permission-contents: write` (token limited to this repo, auto-revoked at job end);
