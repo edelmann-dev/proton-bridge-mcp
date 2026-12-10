@@ -1,6 +1,6 @@
 # Dependency review: fails a PR that adds a dependency (uv.lock) or a GitHub Action
 # with a known vulnerability of moderate severity or higher. Complements pip-audit in
-# security.yml, which also re-audits main weekly. Required check on main.
+# security.yml, which also re-audits main daily. Required check on main.
 
 name: dependency-review
 

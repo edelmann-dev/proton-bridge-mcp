@@ -2,7 +2,16 @@
 # (gitleaks), workflow static analysis (zizmor).
 #
 # These complement GitHub's own secret scanning and code scanning. Runs on PRs,
-# on main, and weekly: advisories land against code that isn't changing.
+# on main, and daily: advisories land against code that isn't changing.
+#
+# Machine-readable reports: outside pull requests (daily, on main, on demand) each
+# job uploads a "security-report-<job>" artifact with the tool's JSON report
+# (pip-audit.json, gitleaks.json with every secret redacted, zizmor.json) and
+# commit.txt, the scanned commit. A scheduled Claude job in the maintainer's fleet
+# reads them every morning; a red run is a finding. Pull-request runs upload
+# nothing, so a fork PR can't plant content in a report that an agent reads.
+# The reader only reads. GitHub turns off scheduled workflows after 60 days without
+# repository activity, so it reports a missing or stale run as a finding.
 
 name: security
 
@@ -11,7 +20,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "30 5 * * 1" # Mondays 05:30 UTC
+    - cron: "23 3 * * *" # daily 03:23 UTC, before the morning jobs that read the reports
   workflow_dispatch:
 
 permissions:
@@ -35,8 +44,23 @@ jobs:
       - name: Audit runtime and dev dependencies from uv.lock
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/report/commit.txt"
           uv export --locked --all-packages --no-emit-workspace --all-groups --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
-          uvx --from pip-audit==2.10.1 pip-audit --strict --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements.txt"
+          status=0
+          uvx --from pip-audit==2.10.1 pip-audit --strict --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements.txt" \
+            --format json --output "$RUNNER_TEMP/report/pip-audit.json" || status=$?
+          # Readable list for the log; the JSON report is the record.
+          jq -r '.dependencies[] | select((.vulns // []) | length > 0)
+            | "\(.name) \(.version): " + ([.vulns[] | "\(.id) (fix: \(if (.fix_versions | length) > 0 then (.fix_versions | join(", ")) else "none" end))"] | unique | join("; "))' \
+            "$RUNNER_TEMP/report/pip-audit.json" || true
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        with:
+          name: security-report-pip-audit
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
 
   gitleaks:
     runs-on: ubuntu-24.04-arm
@@ -56,8 +80,20 @@ jobs:
           curl -fsSLo gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
           echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz gitleaks
+      # --redact also blanks the secrets in the JSON report (Secret and Match read REDACTED).
       - name: Scan full history
-        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner -v .'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/report/commit.txt"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner -v \
+            --report-format json --report-path "$RUNNER_TEMP/report/gitleaks.json" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        with:
+          name: security-report-gitleaks
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
 
   zizmor:
     runs-on: ubuntu-24.04-arm
@@ -67,4 +103,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uvx zizmor==1.32.0 --offline --format plain .github/workflows
+      - name: Report (JSON)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/report/commit.txt"
+          uvx zizmor==1.32.0 --offline --format json .github/workflows > "$RUNNER_TEMP/report/zizmor.json" || true
+          # Findings exit nonzero (the next step gates on them); an empty or broken report must not pass.
+          jq -e 'type == "array"' "$RUNNER_TEMP/report/zizmor.json" > /dev/null
+      - name: Audit workflows
+        run: uvx zizmor==1.32.0 --offline --format plain .github/workflows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        with:
+          name: security-report-zizmor
+          path: ${{ runner.temp }}/report/
+          retention-days: 14
