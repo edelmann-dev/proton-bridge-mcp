@@ -2,16 +2,17 @@
 # (gitleaks), workflow static analysis (zizmor).
 #
 # These complement GitHub's own secret scanning and code scanning. Runs on PRs,
-# on main, and daily: advisories land against code that isn't changing.
+# on main, and weekly: advisories land against code that isn't changing.
 #
-# Machine-readable reports: outside pull requests (daily, on main, on demand) each
+# Machine-readable reports: outside pull requests (weekly, on main, on demand) each
 # job uploads a "security-report-<job>" artifact with the tool's JSON report
-# (pip-audit.json, gitleaks.json with every secret redacted, zizmor.json) and
-# commit.txt, the scanned commit. A scheduled Claude job in the maintainer's fleet
-# reads them every morning; a red run is a finding. Pull-request runs upload
+# (pip-audit.json, gitleaks.json with secrets and commit messages removed,
+# zizmor.json) and commit.txt, the scanned commit. A scheduled Claude job in the
+# maintainer's fleet reads them the day after the weekly run and opens a pull
+# request for what it can fix; it never pushes to main. Pull-request runs upload
 # nothing, so a fork PR can't plant content in a report that an agent reads.
-# The reader only reads. GitHub turns off scheduled workflows after 60 days without
-# repository activity, so it reports a missing or stale run as a finding.
+# GitHub turns off scheduled workflows after 60 days without repository activity,
+# so the job reports a missing or stale run as a finding.
 
 name: security
 
@@ -20,7 +21,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "23 3 * * *" # daily 03:23 UTC, before the morning jobs that read the reports
+    - cron: "30 5 * * 1" # Mondays 05:30 UTC
   workflow_dispatch:
 
 permissions:
