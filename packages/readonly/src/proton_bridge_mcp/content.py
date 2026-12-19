@@ -288,6 +288,14 @@ def _leaves(part: Message, *, root: bool = True) -> Iterator[Message]:
         yield part
 
 
+def _size(part: Message) -> int | None:
+    """The part's size as re-serialized, or None when it can't be (crafted 8-bit header names, ...)."""
+    try:
+        return len(part.as_bytes())
+    except Exception:  # noqa: BLE001 - the email generator raises on what the lenient parser accepted
+        return None
+
+
 def parse_message(raw: bytes) -> dict[str, Any]:
     """Headers, best plain-text body, and attachment metadata (never attachment contents)."""
     msg = BytesParser(policy=policy.compat32).parsebytes(raw)
@@ -305,7 +313,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
                         "filename": _filename(part)
                         or ("(attached message)" if part.get_content_maintype() == "message" else "(unnamed)"),
                         "content_type": _content_type(part),
-                        "size_bytes": len(part.as_bytes()),
+                        "size_bytes": _size(part),
                     }
                 )
             continue
