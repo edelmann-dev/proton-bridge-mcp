@@ -219,10 +219,12 @@ the config.
 Every write tool takes explicit refs `{subject, sender, folder, uidvalidity, uid}` (from
 `search_messages`; `sender` is its `from` list joined with `, `), never a query; at most 25 per call.
 Subject and sender make your client's approval prompt readable, and the server skips any message whose
-subject or sender doesn't match, so the prompt names exactly the messages that change. The UIDVALIDITY
+subject or sender doesn't match, so every message that changes has the subject and sender the prompt
+showed (two messages with the same subject and sender can't be told apart this way). The UIDVALIDITY
 is checked, the IMAP layer refuses any write to a UID the call wasn't given, every change is re-read to
-verify it, and each result says what changed and gives the exact call that undoes it. Thread view is intentionally absent: Bridge has no IMAP THREAD support,
-so `read_message` returns `In-Reply-To`/`References` instead.
+verify it, and each result says what changed and gives the exact call that undoes it. Thread view is
+intentionally absent: Bridge has no IMAP THREAD support, so `read_message` returns
+`In-Reply-To`/`References` instead.
 
 ## Register with Claude
 

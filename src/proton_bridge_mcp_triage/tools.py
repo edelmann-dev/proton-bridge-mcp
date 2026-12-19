@@ -39,8 +39,8 @@ class WriteRef(BaseModel):
     """A write tool's message ref: the exact ref plus the subject and sender the caller saw.
 
     MCP clients show a call's arguments in their approval prompt, so these two make that prompt readable.
-    The server checks both against the message before it changes anything, so a call can't show the
-    user one message while acting on another. Subject and sender come cleaned up by content.py (no
+    The server checks both against the message before it changes anything, so every message a call changes
+    has the subject and sender the user saw (it can't tell apart two messages that share both). Subject and sender come cleaned up by content.py (no
     control or format characters, no line breaks), so they can't fake other lines of the prompt.
     """
 
