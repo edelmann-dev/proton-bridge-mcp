@@ -2,6 +2,41 @@
 
 <!-- version list -->
 
+## v1.0.0 (2026-12-19)
+
+### Chores
+
+- **deps**: Update uv-build requirement from <0.14.0,>=0.13.10 to >=0.13.13,<0.14.0
+  ([#22](https://github.com/edelmann-dev/proton-bridge-mcp/pull/22),
+  [`fedec8e`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/fedec8eafd9c42f8509c2954b12e85fa30553c34))
+
+### Continuous Integration
+
+- Release via a github app, github-hosted runners, scorecard, dependency review
+  ([#19](https://github.com/edelmann-dev/proton-bridge-mcp/pull/19),
+  [`456b14c`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/456b14c857e41da3a962b23ba3c20cd5904da6be))
+
+- **deps**: Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the actions group across 1 directory
+  ([#21](https://github.com/edelmann-dev/proton-bridge-mcp/pull/21),
+  [`8774b31`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/8774b31c9ff4422b14c61a0a7f125527ebca8917))
+
+- **security**: Upload json reports from the security scan
+  ([#20](https://github.com/edelmann-dev/proton-bridge-mcp/pull/20),
+  [`5113407`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/5113407f402cd2a046b6b56124d6c5cefaf5b51a))
+
+### Documentation
+
+- Add AGENTS.md and CLAUDE.md for coding agents
+  ([#18](https://github.com/edelmann-dev/proton-bridge-mcp/pull/18),
+  [`162f4df`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/162f4df4cbddcb59ea5cf143785eb44de26bb90d))
+
+### Features
+
+- **triage**: Show subject and sender in write approvals and verify them
+  ([#23](https://github.com/edelmann-dev/proton-bridge-mcp/pull/23),
+  [`ae48b25`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/ae48b25451976d03cb70bcd2fc11c4843765756f))
+
+
 ## v0.4.0 (2026-12-07)
 
 ### Features
