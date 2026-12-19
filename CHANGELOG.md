@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.0.1 (2026-12-19)
+
+### Bug Fixes
+
+- **content**: Keep crafted multipart mail readable; add atheris fuzzing
+  ([#24](https://github.com/edelmann-dev/proton-bridge-mcp/pull/24),
+  [`80dc8c1`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/80dc8c1745def44174112f37f84ba9243b847b0a))
+
+
 ## v1.0.0 (2026-12-19)
 
 ### Chores

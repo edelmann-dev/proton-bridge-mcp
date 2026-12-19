@@ -643,7 +643,7 @@ wheels = [
 
 [[package]]
 name = "proton-bridge-mcp"
-version = "1.0.0"
+version = "1.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },
@@ -684,7 +684,7 @@ fuzz = [{ name = "atheris", marker = "platform_machine == 'x86_64' and sys_platf
 
 [[package]]
 name = "proton-bridge-mcp-readonly"
-version = "1.0.0"
+version = "1.0.1"
 source = { editable = "packages/readonly" }
 dependencies = [
     { name = "mcp" },
