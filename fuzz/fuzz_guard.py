@@ -109,9 +109,9 @@ def _guard[G: GuardedIMAP4](cls: type[G]) -> G:
     g.sent = []
     g._sending = False
     g.literal = None
-    g.sock = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_socket(
-        socket.socket(), server_hostname="127.0.0.1", do_handshake_on_connect=False
-    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # as in tls.py, though this socket never connects
+    g.sock = ctx.wrap_socket(socket.socket(), server_hostname="127.0.0.1", do_handshake_on_connect=False)
     return g
 
 
