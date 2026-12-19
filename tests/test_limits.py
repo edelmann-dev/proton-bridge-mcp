@@ -18,16 +18,14 @@ from proton_bridge_mcp_triage.audit import AuditLog
 from proton_bridge_mcp_triage.client import WriteSession
 from proton_bridge_mcp_triage.server import build_server
 from proton_bridge_mcp_triage.settings import WRITE_TOOLS, Mode, settings_of
-from proton_bridge_mcp_triage.tools import TriageMailer
+from proton_bridge_mcp_triage.tools import TriageMailer, WriteRef
 
-from .conftest import Sessions, make_cfg, password
+from .conftest import Sessions, make_cfg, password, write_ref
 from .fakebridge import FakeBridge
 
 
-def _ref(bridge: FakeBridge, folder: str, gid: str) -> MessageRef:
-    return MessageRef(
-        folder=folder, uidvalidity=bridge.mailboxes[FakeBridge._wire(folder)].uidvalidity, uid=bridge.uid(folder, gid)
-    )
+def _ref(bridge: FakeBridge, folder: str, gid: str) -> WriteRef:
+    return write_ref(bridge, folder, gid)
 
 
 def _triage(bridge: FakeBridge, tmp_path: Path, **triage: object) -> tuple[TriageMailer, Sessions]:
@@ -104,7 +102,7 @@ def test_only_readable_folders_are_visible_and_readable(bridge):
     with pytest.raises(MailError, match="does not exist"):
         mailer.search_messages(folder="Archive")
     with pytest.raises(MailError):
-        mailer.read_message(_ref(bridge, "Archive", gid))
+        mailer.read_message(MessageRef(**_ref(bridge, "Archive", gid).model_dump(exclude={"subject", "sender"})))
 
 
 def test_the_guard_refuses_unreadable_mailboxes_too(bridge):
@@ -483,7 +481,7 @@ def test_batch_accounting_with_an_nfd_folder_name(bridge, tmp_path):
     gid = bridge.add("x", labels=("Labels/Ünïcode",))
     mailer, _ = _triage(bridge, tmp_path)
     ref = _ref(bridge, "Labels/Ünïcode", gid)
-    nfd_ref = MessageRef(folder=unicodedata.normalize("NFD", ref.folder), uidvalidity=ref.uidvalidity, uid=ref.uid)
+    nfd_ref = ref.model_copy(update={"folder": unicodedata.normalize("NFD", ref.folder)})
     results = mailer.mark_read([nfd_ref, ref])["results"]
     assert len(results) == 1 and results[0]["outcome"] == "changed"
 

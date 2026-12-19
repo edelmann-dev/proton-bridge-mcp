@@ -7,12 +7,13 @@ import pytest
 
 from proton_bridge_mcp.client import Session
 from proton_bridge_mcp.config import Config
+from proton_bridge_mcp.content import parse_headers
 from proton_bridge_mcp.tls import fingerprint_pem
 from proton_bridge_mcp.tools import Mailer
 from proton_bridge_mcp_triage.audit import AuditLog
 from proton_bridge_mcp_triage.client import WriteSession
 from proton_bridge_mcp_triage.settings import Mode
-from proton_bridge_mcp_triage.tools import TriageMailer
+from proton_bridge_mcp_triage.tools import TriageMailer, WriteRef
 
 from .fakebridge import FakeBridge
 
@@ -94,3 +95,15 @@ def ro(bridge: FakeBridge, tmp_path: Path) -> tuple[Mailer, Sessions]:
 @pytest.fixture
 def triage(bridge: FakeBridge, tmp_path: Path) -> tuple[Mailer, Sessions]:
     return make_mailer(bridge, Mode.TRIAGE, tmp_path)
+
+
+def write_ref(bridge: FakeBridge, folder: str, gid: str) -> WriteRef:
+    """A write tool ref to a fake-Bridge message, with its subject and sender as search_messages shows them."""
+    h = parse_headers(bridge.msgs[gid].raw)
+    return WriteRef(
+        subject=h["subject"],
+        sender=", ".join(h["from"]),
+        folder=folder,
+        uidvalidity=bridge.mailboxes[FakeBridge._wire(folder)].uidvalidity,
+        uid=bridge.uid(folder, gid),
+    )

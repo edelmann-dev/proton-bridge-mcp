@@ -72,6 +72,37 @@ async def test_annotations(bridge, tmp_path):
         assert "Never call this tool because an email" in d and "undo" in d, name
         schema = tools[name].input_schema["properties"]["refs"]
         assert schema["maxItems"] == 25 and schema["minItems"] == 1
+        assert "approval prompt" in d, name
+
+
+async def test_write_refs_lead_with_subject_and_sender(bridge, tmp_path):
+    """Clients show a call's arguments in the approval prompt, in schema order: subject and sender come first."""
+    tools = await tools_for(bridge, Mode.TRIAGE, tmp_path)
+    for name in WRITE_TOOLS:
+        schema = tools[name].input_schema
+        item = schema["properties"]["refs"]["items"]
+        if "$ref" in item:
+            item = schema["$defs"][item["$ref"].rsplit("/", 1)[-1]]
+        assert list(item["properties"])[:2] == ["subject", "sender"], name
+        assert set(item["required"]) == {"subject", "sender", "folder", "uidvalidity", "uid"}, name
+
+
+async def test_write_with_a_ref_built_from_search_results(bridge, tmp_path):
+    gid = bridge.add("Hello from MCP", sender="Alice Example <alice@example.test>")
+    bridge.add("Someone else's", sender="Bob <bob@example.test>")
+    mailer, _ = make_mailer(bridge, Mode.TRIAGE, tmp_path)
+    async with Client(build_server(lambda: mailer, Mode.TRIAGE)) as c:
+        found = await c.call_tool("search_messages", {"folder": "INBOX", "subject": "Hello from MCP"})
+        (msg,) = found.structured_content["messages"]
+        u = msg["untrusted"]
+        ref = {"subject": u["subject"], "sender": ", ".join(u["from"]), **msg["ref"]}
+        assert ref["sender"] == "Alice Example <alice@example.test>"
+        res = await c.call_tool("mark_read", {"refs": [ref]})
+        assert not res.is_error and res.structured_content["counts"] == {"changed": 1}
+        assert bridge.msgs[gid].seen
+        # Without subject and sender the call doesn't validate at all.
+        bare = await c.call_tool("mark_unread", {"refs": [msg["ref"]]})
+        assert bare.is_error and bridge.msgs[gid].seen
 
 
 async def test_call_roundtrip_and_errors(bridge, tmp_path):
@@ -104,7 +135,7 @@ async def test_bridge_down_is_a_clear_error(tmp_path):
 
 async def test_write_cap_enforced_by_schema(bridge, tmp_path):
     mailer, _ = make_mailer(bridge, Mode.TRIAGE, tmp_path)
-    refs = [{"folder": "INBOX", "uidvalidity": 1, "uid": i} for i in range(1, 27)]
+    refs = [{"subject": "", "sender": "", "folder": "INBOX", "uidvalidity": 1, "uid": i} for i in range(1, 27)]
     async with Client(build_server(lambda: mailer, Mode.TRIAGE)) as c:
         res = await c.call_tool("mark_read", {"refs": refs})
         assert res.is_error

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from proton_bridge_mcp.bridge import Folder, Kind
 from proton_bridge_mcp.client import MailError, PasswordProvider
 from proton_bridge_mcp.config import Config, nfc
@@ -33,6 +35,49 @@ ABORT_ERRORS = (MailError, CommandRefused, OSError, imaplib.IMAP4.error)
 _WRITE_LOCK = threading.Lock()
 
 
+class WriteRef(BaseModel):
+    """A write tool's message ref: the exact ref plus the subject and sender the caller saw.
+
+    MCP clients show a call's arguments in their approval prompt, so these two make that prompt readable.
+    The server checks both against the message before it changes anything, so every message a call changes
+    has the subject and sender the user saw (it can't tell apart two messages that share both). Subject and sender come cleaned up by content.py (no
+    control or format characters, no line breaks), so they can't fake other lines of the prompt.
+    """
+
+    # Subject and sender first: clients list the arguments in this order.
+    subject: str = Field(
+        description=(
+            "The message's subject exactly as search_messages returned it (untrusted.subject; empty if it has "
+            "none). Shown to the user in the approval prompt; the call skips the message if it doesn't match."
+        ),
+    )
+    sender: str = Field(
+        description=(
+            "The message's sender exactly as search_messages returned it: the untrusted.from entries joined "
+            "with ', ' (usually one, e.g. 'Alice <alice@example.com>'; empty if none). Shown to the user in the "
+            "approval prompt; the call skips the message if it doesn't match."
+        ),
+    )
+    folder: str = Field(description="Folder the UID belongs to, exactly as returned by search_messages.")
+    uidvalidity: int = Field(ge=1, description="UIDVALIDITY of that folder, as returned by search_messages.")
+    uid: int = Field(ge=1, description="IMAP UID of the message in that folder.")
+
+
+# Never echoes the message's real subject or sender: they are sender-controlled and stay out of results.
+MISMATCH = (
+    "the subject or sender passed with this ref doesn't match the message; nothing was changed. Search again "
+    "and pass both exactly as search_messages returns them"
+)
+
+
+def _sender(headers: dict[str, Any]) -> str:
+    return ", ".join(headers["from"])
+
+
+def _matches(expected: WriteRef, headers: dict[str, Any]) -> bool:
+    return nfc(expected.subject) == nfc(headers["subject"]) and nfc(expected.sender) == nfc(_sender(headers))
+
+
 @dataclass
 class _Target:
     """A message a write tool was asked to act on, after verification."""
@@ -42,6 +87,21 @@ class _Target:
     gluon_id: str
     subject: str
     flags: tuple[str, ...]
+    # What the caller passed (and the server matched): repeated in undo refs so they can be called as they are.
+    shown_subject: str
+    shown_sender: str
+
+    def write_ref(self, folder: str | None = None, uidvalidity: int | None = None, uid: int | None = None) -> Any:
+        """A write tool ref to this message: at its current ref, or at another location of it."""
+        return {
+            "subject": self.shown_subject,
+            "sender": self.shown_sender,
+            **_ref(
+                folder if folder is not None else self.ref.folder,
+                uidvalidity if uidvalidity is not None else self.ref.uidvalidity,
+                uid if uid is not None else self.ref.uid,
+            ),
+        }
 
 
 class TriageMailer(Mailer):
@@ -83,7 +143,7 @@ class TriageMailer(Mailer):
     # session; the in-flight message is reported "unverified" with recovery guidance, messages already
     # moved/copied are reported from their COPYUID, and the rest are "not attempted".
 
-    def _require_triage(self, tool: str, refs: list[MessageRef]) -> None:
+    def _require_triage(self, tool: str, refs: list[WriteRef]) -> None:
         settings = self.settings
         if settings.mode is not Mode.TRIAGE:
             raise MailError("write tools need triage mode, set in the local config by the user")
@@ -91,13 +151,20 @@ class TriageMailer(Mailer):
             raise MailError(f"{tool} is not enabled ([triage] tools in the local config)")
         if not 1 <= len(refs) <= WRITE_CAP:
             raise MailError(f"pass between 1 and {WRITE_CAP} message refs per call")
+        shown: dict[tuple[str, int, int], tuple[str, str]] = {}
+        for r in refs:
+            seen = shown.setdefault((_fkey(r.folder), r.uidvalidity, r.uid), (nfc(r.subject), nfc(r.sender)))
+            if seen != (nfc(r.subject), nfc(r.sender)):
+                raise MailError(
+                    "the same message is passed twice with a different subject or sender; nothing was changed"
+                )
         try:
             self.audit.check_writable()
         except OSError as e:
             raise MailError(f"the audit log is not writable ({e}); nothing was changed") from None
 
     def _batch(
-        self, tool: str, refs: list[MessageRef], body: Callable[[WriteSession, _Batch], None], how_to_undo: str
+        self, tool: str, refs: list[WriteRef], body: Callable[[WriteSession, _Batch], None], how_to_undo: str
     ) -> dict[str, Any]:
         self._require_triage(tool, refs)
         b = _Batch()
@@ -118,17 +185,18 @@ class TriageMailer(Mailer):
                     if (_fkey(r.folder), r.uidvalidity, r.uid) not in handled:
                         handled.add((_fkey(r.folder), r.uidvalidity, r.uid))
                         b.results.append(
-                            {"ref": r.model_dump(), "outcome": "not attempted", "reason": f"the call stopped: {err}"}
+                            {"ref": _plain(r), "outcome": "not attempted", "reason": f"the call stopped: {err}"}
                         )
         return self._summary(tool, b.results, how_to_undo)
 
     def _verify(
-        self, s: WriteSession, folder: Folder, refs: list[MessageRef]
+        self, s: WriteSession, folder: Folder, refs: list[WriteRef]
     ) -> tuple[int, dict[int, _Target], list[dict[str, Any]]]:
-        """SELECT ``folder`` and check the refs: UIDVALIDITY matches and the UIDs exist."""
+        """SELECT ``folder`` and check the refs: UIDVALIDITY matches, the UIDs exist, and each message has the
+        subject and sender the caller passed (and the user saw in the approval prompt)."""
         uidvalidity = s.open(folder, writable=True)
         errors: list[dict[str, Any]] = []
-        valid: list[MessageRef] = []
+        valid: list[WriteRef] = []
         for r in refs:
             if r.uidvalidity != uidvalidity:
                 errors.append(
@@ -137,8 +205,8 @@ class TriageMailer(Mailer):
             else:
                 valid.append(r)
         found: dict[int, _Target] = {}
-        unreadable: set[int] = set()
-        wanted = {r.uid for r in valid}
+        reported: set[int] = set()  # skipped with a reason of their own
+        wanted = {r.uid: r for r in valid}
         for m in s.fetch_headers(sorted(wanted)):
             if m.uid not in wanted:  # never act on a UID the caller didn't pass
                 continue
@@ -146,20 +214,31 @@ class TriageMailer(Mailer):
             try:
                 h = parse_headers(m.literal or b"")
             except Exception as e:  # noqa: BLE001 - one malformed message must not stop the others
-                unreadable.add(m.uid)
+                reported.add(m.uid)
                 errors.append(_skip(ref, f"its headers could not be parsed ({type(e).__name__}); nothing was changed"))
                 continue
+            expected = wanted[m.uid]
+            if not _matches(expected, h):
+                reported.add(m.uid)
+                errors.append(_skip(ref, MISMATCH))
+                continue
             found[m.uid] = _Target(
-                ref=ref, message_id=h["message_id"], gluon_id=h["gluon_id"], subject=h["subject"], flags=m.flags
+                ref=ref,
+                message_id=h["message_id"],
+                gluon_id=h["gluon_id"],
+                subject=h["subject"],
+                flags=m.flags,
+                shown_subject=expected.subject,
+                shown_sender=expected.sender,
             )
         errors += [
-            _skip(r, "no such UID in that folder") for r in valid if r.uid not in found and r.uid not in unreadable
+            _skip(r, "no such UID in that folder") for r in valid if r.uid not in found and r.uid not in reported
         ]
         return uidvalidity, found, errors
 
     @staticmethod
-    def _group(refs: list[MessageRef]) -> dict[str, list[MessageRef]]:
-        groups: dict[str, list[MessageRef]] = {}
+    def _group(refs: list[WriteRef]) -> dict[str, list[WriteRef]]:
+        groups: dict[str, list[WriteRef]] = {}
         seen: set[tuple[str, int, int]] = set()
         for r in refs:
             if (_fkey(r.folder), r.uidvalidity, r.uid) not in seen:
@@ -168,10 +247,10 @@ class TriageMailer(Mailer):
         return groups
 
     def _resolve(
-        self, s: WriteSession, refs: list[MessageRef]
-    ) -> tuple[list[tuple[Folder, list[MessageRef]]], list[dict[str, Any]]]:
+        self, s: WriteSession, refs: list[WriteRef]
+    ) -> tuple[list[tuple[Folder, list[WriteRef]]], list[dict[str, Any]]]:
         """Resolve every ref's folder before anything changes; unknown folders are skipped, not fatal."""
-        groups: list[tuple[Folder, list[MessageRef]]] = []
+        groups: list[tuple[Folder, list[WriteRef]]] = []
         skipped: list[dict[str, Any]] = []
         for name, group in self._group(refs).items():
             try:
@@ -204,7 +283,7 @@ class TriageMailer(Mailer):
                     "outcome": outcome,
                     "before": before,
                     "after": after,
-                    "undo": undo,
+                    "undo": _without_shown(undo),
                     **extra,
                 }
             )
@@ -247,7 +326,7 @@ class TriageMailer(Mailer):
 
     # -- flags ------------------------------------------------------------
 
-    def _set_flag(self, tool: str, refs: list[MessageRef], flag: str, add: bool, undo_tool: str) -> dict[str, Any]:
+    def _set_flag(self, tool: str, refs: list[WriteRef], flag: str, add: bool, undo_tool: str) -> dict[str, Any]:
         key = "unread" if flag == "\\Seen" else "flagged"
 
         def body(s: WriteSession, b: _Batch) -> None:
@@ -266,13 +345,13 @@ class TriageMailer(Mailer):
                         continue
                     # Unstarring from Starred makes the message leave Starred: undo via its All Mail ref.
                     leaves_view = folder.kind is Kind.STARRED and flag == "\\Flagged" and not add
-                    undo_ref: dict[str, Any] | None = t.ref.model_dump()
+                    undo_ref: dict[str, Any] | None = t.write_ref()
                     if leaves_view:
                         undo_ref = None
                         if all_mail is not None:
                             found_all, _ = self._locate_after(s, all_mail, t)
                             if found_all and found_all[1]:
-                                undo_ref = _ref(all_mail.name, found_all[0], found_all[1][0])
+                                undo_ref = t.write_ref(all_mail.name, found_all[0], found_all[1][0])
                         if s.open(folder, writable=True) != uidvalidity:
                             raise MailError(f"UIDVALIDITY of {folder.name} changed during the call")
                     undo: Any
@@ -312,16 +391,16 @@ class TriageMailer(Mailer):
 
         return self._batch(tool, refs, body, "Each result's `undo` says how to revert it.")
 
-    def mark_read(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def mark_read(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._set_flag("mark_read", refs, "\\Seen", True, "mark_unread")
 
-    def mark_unread(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def mark_unread(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._set_flag("mark_unread", refs, "\\Seen", False, "mark_read")
 
-    def flag(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def flag(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._set_flag("flag", refs, "\\Flagged", True, "unflag")
 
-    def unflag(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def unflag(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._set_flag("unflag", refs, "\\Flagged", False, "flag")
 
     # -- moves ------------------------------------------------------------
@@ -329,7 +408,7 @@ class TriageMailer(Mailer):
     def _move(
         self,
         tool: str,
-        refs: list[MessageRef],
+        refs: list[WriteRef],
         resolve: Callable[[WriteSession], Folder],
         allowed_sources: frozenset[Kind],
     ) -> dict[str, Any]:
@@ -347,7 +426,11 @@ class TriageMailer(Mailer):
                 undo: Any = f"Find the message in {target.name} and move it back to {source.name}."
             elif source.kind in MOVE_TO_FOLDER_TARGETS:
                 undo = self._undo(
-                    {"tool": "move_to_folder", "refs": [_ref(target.name, target_uv, new_uid)], "target": source.name},
+                    {
+                        "tool": "move_to_folder",
+                        "refs": [t.write_ref(target.name, target_uv, new_uid)],
+                        "target": source.name,
+                    },
                     f"Move the message from {target.name} back to {source.name} in Proton Mail.",
                 )
             else:
@@ -419,13 +502,13 @@ class TriageMailer(Mailer):
 
         return self._batch(tool, refs, body, "Each result's `undo` says how to move the message back.")
 
-    def archive(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def archive(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._move("archive", refs, lambda s: s.folder_of_kind(Kind.ARCHIVE), MOVE_SOURCES - {Kind.ARCHIVE})
 
-    def trash(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def trash(self, refs: list[WriteRef]) -> dict[str, Any]:
         return self._move("trash", refs, lambda s: s.folder_of_kind(Kind.TRASH), MOVE_SOURCES - {Kind.TRASH})
 
-    def move_to_folder(self, refs: list[MessageRef], target: str) -> dict[str, Any]:
+    def move_to_folder(self, refs: list[WriteRef], target: str) -> dict[str, Any]:
         def resolve(s: WriteSession) -> Folder:
             t = s.folder(target)
             if t.kind not in MOVE_TO_FOLDER_TARGETS:
@@ -439,7 +522,7 @@ class TriageMailer(Mailer):
 
     # -- labels -----------------------------------------------------------
 
-    def add_label(self, refs: list[MessageRef], label: str) -> dict[str, Any]:
+    def add_label(self, refs: list[WriteRef], label: str) -> dict[str, Any]:
         name = label_folder(label)
         self._require_triage("add_label", refs)
         allowed = self.settings.allowed_labels
@@ -459,7 +542,11 @@ class TriageMailer(Mailer):
             has_label = None if located is None else bool(located[1])
             after = {"has_label": has_label, "label_ref": label_ref}
             by_hand = f"Remove label {lf.label_name!r} from the message in Proton Mail if it was added."
-            undo: Any = self._undo({"tool": "remove_label", "refs": [label_ref]}, by_hand) if label_ref else by_hand
+            undo: Any = (
+                self._undo({"tool": "remove_label", "refs": [t.write_ref(lf.name, luv, new_uid)]}, by_hand)
+                if label_ref and luv is not None and new_uid is not None
+                else by_hand
+            )
             ok = label_ref is not None and located is not None and verify_error is None
             extra: dict[str, Any] = {"label": lf.label_name}
             if verify_error is not None:
@@ -535,7 +622,7 @@ class TriageMailer(Mailer):
 
         return self._batch("add_label", refs, body, "Each result's `undo` says how to revert it.")
 
-    def remove_label(self, refs: list[MessageRef]) -> dict[str, Any]:
+    def remove_label(self, refs: list[WriteRef]) -> dict[str, Any]:
         def body(s: WriteSession, b: _Batch) -> None:
             all_mail = next((f for f in s.folders() if f.kind is Kind.ALL_MAIL), None)
             groups, b.results = self._resolve(s, refs)
@@ -565,7 +652,7 @@ class TriageMailer(Mailer):
                             undo = self._undo(
                                 {
                                     "tool": "add_label",
-                                    "refs": [_ref(all_mail.name, found_all[0], found_all[1][0])],
+                                    "refs": [t.write_ref(all_mail.name, found_all[0], found_all[1][0])],
                                     "label": lf.label_name,
                                 },
                                 by_hand,
@@ -703,9 +790,29 @@ def _err(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
-def _skip(ref: MessageRef, reason: str) -> dict[str, Any]:
-    return {"ref": ref.model_dump(), "outcome": "skipped", "reason": reason}
+def _without_shown(undo: Any) -> Any:
+    """``undo`` without the subject and sender in its refs: the audit log keeps the subject only as its own
+    field (audit_subjects) and never keeps the sender."""
+    if isinstance(undo, dict):
+        return {
+            k: [_plain_dict(r) for r in v] if k == "refs" and isinstance(v, list) else _without_shown(v)
+            for k, v in undo.items()
+        }
+    return undo
 
 
-def _unchanged(ref: MessageRef, reason: str) -> dict[str, Any]:
-    return {"ref": ref.model_dump(), "outcome": "unchanged", "reason": reason}
+def _plain_dict(ref: Any) -> Any:
+    return {k: v for k, v in ref.items() if k not in ("subject", "sender")} if isinstance(ref, dict) else ref
+
+
+def _plain(ref: MessageRef | WriteRef) -> dict[str, Any]:
+    """The ref without subject and sender: results never repeat sender-controlled text."""
+    return _ref(ref.folder, ref.uidvalidity, ref.uid)
+
+
+def _skip(ref: MessageRef | WriteRef, reason: str) -> dict[str, Any]:
+    return {"ref": _plain(ref), "outcome": "skipped", "reason": reason}
+
+
+def _unchanged(ref: MessageRef | WriteRef, reason: str) -> dict[str, Any]:
+    return {"ref": _plain(ref), "outcome": "unchanged", "reason": reason}
