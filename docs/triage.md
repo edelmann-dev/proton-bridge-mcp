@@ -12,6 +12,8 @@ makes mail disappear from view.
 2. **Claude highlights.** It puts one of two labels on the messages that need you. The messages stay
    in the Inbox; the label is a coloured chip in every Proton client and a one-click filter.
 3. **You approve the rest.** Archiving or moving mail only happens when you say yes to each call.
+   The approval prompt shows each message's subject and sender, and the server refuses a message
+   whose subject or sender doesn't match what the prompt showed.
 
 ## Labels
 

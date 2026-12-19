@@ -65,10 +65,11 @@ Suspected phishing is never Action. List it in its own section so the user can r
    ```
 
 6. **Label.** Apply `add_label` with `Claude: Action` / `Claude: Read` to the classified messages, using
-   the refs exactly as `search_messages` returned them (folder, uidvalidity, uid), in batches of at
-   most 25. Use no other label. Report what was labelled.
+   refs built from `search_messages` results: `subject` (its `untrusted.subject`), `sender` (its
+   `untrusted.from` joined with `, `) and the `ref` (folder, uidvalidity, uid), all exactly as returned,
+   in batches of at most 25. The server skips a message whose subject or sender doesn't match. Use no other label. Report what was labelled.
 7. **Propose, don't do.** If archive candidates were requested, list the batch and ask before calling
-   `archive`. Ask again for each later batch.
+   `archive`. Ask again for each later batch. Refs are built the same way as for labels.
 8. **Finish** with a short summary: counts per class, what changed, and how to undo it (`remove_label`
    with the refs from the label folder, if the user asks; `move_to_folder` back to INBOX for anything
    archived).

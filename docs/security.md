@@ -88,6 +88,13 @@ an existing label, move to an existing folder), with these limits:
 
 - At most 25 messages per call, addressed by exact references (folder, UIDVALIDITY, UID) that the guard checks; a
   call can't touch a UID it wasn't given.
+- Each reference also carries the message's subject and sender as `search_messages` returned them, so your MCP
+  client's approval prompt names the messages instead of only showing numbers. Before changing anything the server
+  reads both headers itself and skips any message where either doesn't match (compared in Unicode NFC). So a call
+  can't show you one message in the prompt and change another. Both are cleaned like every header (no control or
+  format characters, no line breaks), so a crafted subject can't fake other lines of the prompt, but it is still
+  text the sender chose: judge the message, not just its subject. Results never repeat subject or sender; the
+  `undo` calls do, so they can be run as they are, and the audit log drops them again from its copy of `undo`.
 - `\Deleted` and EXPUNGE only inside `Labels/…`, where they remove a label and never the message (Bridge deletes
   permanently on EXPUNGE in Trash or Drafts, so EXPUNGE is refused everywhere else). COPY only into `Labels/…` (adds
   a label). MOVE only from Inbox, Archive, Trash, Spam or your own folders, into Inbox, Archive, Trash or your own

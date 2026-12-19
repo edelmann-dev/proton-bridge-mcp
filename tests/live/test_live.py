@@ -27,7 +27,7 @@ from proton_bridge_mcp.config import audit_log_path, cert_path, load_config
 from proton_bridge_mcp.guard import CommandRefused
 from proton_bridge_mcp.tools import Mailer, MessageRef
 from proton_bridge_mcp_triage.settings import Mode, with_mode
-from proton_bridge_mcp_triage.tools import TriageMailer
+from proton_bridge_mcp_triage.tools import TriageMailer, WriteRef
 
 pytestmark = [
     pytest.mark.live,
@@ -75,7 +75,7 @@ def test_ro_read_keeps_message_unread() -> None:
 def test_ro_mode_cannot_write() -> None:
     m = mailer(Mode.READ_ONLY)
     assert not hasattr(m, "mark_read")  # the read-only Mailer has no write tools at all
-    ref = MessageRef(folder="INBOX", uidvalidity=1, uid=1)
+    ref = WriteRef(subject="", sender="", folder="INBOX", uidvalidity=1, uid=1)
     with pytest.raises(MailError, match="triage"):  # the full build refuses writes in read-only mode
         TriageMailer(m.cfg, cert_path().read_text(encoding="ascii"), keychain.get_password).mark_read([ref])
     with Session(m.cfg, cert_path().read_text(encoding="ascii"), keychain.get_password) as s:
@@ -104,7 +104,7 @@ async def test_installed_server_registers_tools_for_configured_mode() -> None:
 
 
 @pytest.fixture
-def test_email() -> tuple[Mailer, MessageRef, str]:
+def test_email() -> tuple[TriageMailer, WriteRef, str]:
     if len(SUBJECT) < 8:
         pytest.skip("set PBM_LIVE_SUBJECT to the unique token in the test email's subject")
     m = mailer(Mode.TRIAGE)
@@ -114,7 +114,13 @@ def test_email() -> tuple[Mailer, MessageRef, str]:
             f"expected exactly one INBOX message with {SUBJECT!r} in the subject, found {found['total_matches']}"
         )
     hit = found["messages"][0]
-    return m, MessageRef(**hit["ref"]), hit["untrusted"]["message_id"]
+    return m, write_ref(hit), hit["untrusted"]["message_id"]
+
+
+def write_ref(hit: dict[str, Any]) -> WriteRef:
+    """A write tool ref from a search_messages result, with its subject and sender as an agent passes them."""
+    u = hit["untrusted"]
+    return WriteRef(subject=u["subject"], sender=", ".join(u["from"]), **hit["ref"])
 
 
 def state(m: Mailer, folder: str) -> list[dict[str, Any]]:
@@ -136,7 +142,7 @@ def check_audit(tool: str, message_id: str) -> None:
     assert "body" not in last
 
 
-def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> None:
+def test_triage_actions_and_undo(test_email: tuple[TriageMailer, WriteRef, str]) -> None:
     m, ref, mid = test_email
     start = state(m, "INBOX")[0]
 
@@ -146,7 +152,7 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     check_audit(r["tool"], mid)
     assert state(m, "INBOX")[0]["unread"] is not start["unread"]
     undo = r["results"][0]["undo"]
-    getattr(m, undo["tool"])([MessageRef(**x) for x in undo["refs"]])
+    getattr(m, undo["tool"])([WriteRef(**x) for x in undo["refs"]])
     check_audit(undo["tool"], mid)
     assert state(m, "INBOX")[0]["unread"] is start["unread"]
 
@@ -173,7 +179,7 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
         eventually(lambda: len(state(m, label_folder)) == 1, f"the message to appear in {label_folder}")
         assert len(state(m, "INBOX")) == 1  # still in INBOX
         undo = res["undo"]
-        rr = m.remove_label([MessageRef(**x) for x in undo["refs"]])
+        rr = m.remove_label([WriteRef(**x) for x in undo["refs"]])
         assert rr["results"][0]["outcome"] == "label removed", rr
         check_audit("remove_label", mid)
         eventually(lambda: state(m, undo["refs"][0]["folder"]) == [], "the label to be removed")
@@ -188,12 +194,12 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     check_audit("archive", mid)
     eventually(lambda: state(m, "INBOX") == [] and len(state(m, "Archive")) == 1, "the move to Archive")
     undo = res["undo"]
-    back = m.move_to_folder([MessageRef(**x) for x in undo["refs"]], undo["target"])
+    back = m.move_to_folder([WriteRef(**x) for x in undo["refs"]], undo["target"])
     assert back["results"][0]["outcome"] == "moved"
     check_audit("move_to_folder", mid)
     eventually(lambda: len(state(m, "INBOX")) == 1 and state(m, "Archive") == [], "the move back to INBOX")
     inbox = state(m, "INBOX")
-    ref = MessageRef(**inbox[0]["ref"])
+    ref = write_ref(inbox[0])
 
     # trash + undo: lands in Trash, still in All Mail (not deleted), comes back
     r = m.trash([ref])
@@ -203,7 +209,7 @@ def test_triage_actions_and_undo(test_email: tuple[Mailer, MessageRef, str]) -> 
     eventually(lambda: state(m, "INBOX") == [] and len(state(m, "Trash")) == 1, "the move to Trash")
     assert len(state(m, "All Mail")) == 1  # still exists: not deleted
     undo = res["undo"]
-    back = m.move_to_folder([MessageRef(**x) for x in undo["refs"]], undo["target"])
+    back = m.move_to_folder([WriteRef(**x) for x in undo["refs"]], undo["target"])
     assert back["results"][0]["outcome"] == "moved"
     check_audit("move_to_folder", mid)
     eventually(lambda: len(state(m, "INBOX")) == 1 and state(m, "Trash") == [], "the move back from Trash")
