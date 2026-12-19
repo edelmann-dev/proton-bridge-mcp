@@ -25,6 +25,17 @@ uv run pytest                     # unit + integration tests against an in-proce
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
+Fuzzing (x86_64 Linux only, where Atheris has wheels). libFuzzer adds corpus entries to the directory it's given,
+so fuzz a scratch copy of the seeds:
+
+```sh
+uv sync --group fuzz
+cp -r fuzz/seeds/content /tmp/corpus && uv run python fuzz/fuzz_content.py -max_total_time=60 /tmp/corpus
+uv run python fuzz/fuzz_guard.py -max_total_time=60
+```
+
+A crashing input becomes a regression test in `tests/`.
+
 Live tests against a real Bridge are opt-in and only for maintainers' own test mailboxes (see the README).
 
 ## Pull requests

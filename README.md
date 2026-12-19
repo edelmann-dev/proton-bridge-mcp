@@ -418,6 +418,8 @@ action, checks it in Proton and the audit log, and undoes it.
 
 - CI (`.github/workflows/ci.yml`): lint, format, mypy (strict) and tests on Python 3.12–3.14 for every
   push and PR, on GitHub-hosted runners.
+- Fuzzing (`fuzz.yml`): Atheris fuzzes the untrusted-mail parser and both IMAP allowlists (harnesses in `fuzz/`)
+  for a minute per target on PRs and `main`, ten minutes weekly.
 - Security (`security.yml`): pip-audit of `uv.lock`, gitleaks over full history, zizmor on workflows;
   on PRs, on `main` and weekly. Outside PRs each job uploads its JSON report as a `security-report-<job>` artifact
   (secrets redacted) for an automated weekly review. Dependency review (`dependency-review.yml`) fails a PR that adds a dependency or

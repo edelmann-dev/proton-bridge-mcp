@@ -41,6 +41,8 @@ dev = [
     "ruff>=0.17.6",
     "trustme>=1.2.1",
 ]
+# Atheris fuzzing (fuzz/, the fuzz workflow). Not installed by default: Atheris ships x86_64 Linux wheels only.
+fuzz = ["atheris>=3.1.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -51,7 +53,7 @@ addopts = "-m 'not live'"
 
 [tool.ruff]
 line-length = 120
-src = ["src", "packages/readonly/src", "tests"]
+src = ["src", "packages/readonly/src", "tests", "fuzz"]
 target-version = "py312"
 
 [tool.ruff.lint]
@@ -64,7 +66,11 @@ ignore = ["E501", "S101", "RUF001", "RUF002", "RUF003", "SIM105", "SIM117", "PT0
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "packages/readonly/src"]
+files = ["src", "packages/readonly/src", "fuzz"]
+
+[[tool.mypy.overrides]]
+module = ["atheris"]  # untyped, and only installed on x86_64 Linux (the fuzz group)
+ignore_missing_imports = true
 
 # Releases: python-semantic-release reads Conventional Commits on main (see .github/workflows/release.yml).
 [tool.semantic_release]

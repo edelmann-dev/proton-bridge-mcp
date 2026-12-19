@@ -6,7 +6,8 @@ untrusted-content handling.
 
 ## Reporting a vulnerability
 
-Use GitHub's **private vulnerability reporting**: the repository's *Security* tab → *Report a vulnerability*.
+Use GitHub's **private vulnerability reporting**: the repository's *Security* tab → *Report a vulnerability*, or
+open a report directly at <https://github.com/edelmann-dev/proton-bridge-mcp/security/advisories/new>.
 Please don't open a public issue for security problems.
 
 Include what you did, what happened, and what you expected (proof-of-concept welcome). Never include real mail,
