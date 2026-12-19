@@ -1,6 +1,7 @@
 # proton-bridge-mcp
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/edelmann-dev/proton-bridge-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/edelmann-dev/proton-bridge-mcp)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18400/badge)](https://www.bestpractices.dev/projects/18400)
 
 > **Not affiliated with or endorsed by Proton AG.** Proton, Proton Mail and Proton Mail Bridge are trademarks of
 > Proton AG. This is an independent, community project that talks to the Bridge app you run yourself.
