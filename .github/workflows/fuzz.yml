@@ -1,0 +1,67 @@
+# Fuzzing with Atheris (libFuzzer for Python): the untrusted-mail parser and the IMAP allowlists.
+# Harnesses and seeds are in fuzz/; each states the properties it checks.
+#
+# Short runs on PRs and main catch regressions; the weekly run fuzzes longer. A crash fails the job and
+# prints the crashing input (base64) in the log: reproduce with
+#   base64 -d > crash.bin; uv run python fuzz/fuzz_<target>.py crash.bin
+# Nothing is uploaded, and the corpus isn't kept between runs.
+#
+# Runs on x64: Atheris ships x86_64 Linux wheels only.
+
+name: fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "15 6 * * 1" # Mondays 06:15 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [content, guard]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups --group fuzz
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          seconds=60
+          if [ "$EVENT" = schedule ]; then seconds=600; fi
+          corpus="$RUNNER_TEMP/corpus"
+          mkdir -p "$corpus" "$RUNNER_TEMP/crashes"
+          if [ -d "fuzz/seeds/$TARGET" ]; then cp "fuzz/seeds/$TARGET"/* "$corpus"/; fi
+          uv run --no-sync python "fuzz/fuzz_$TARGET.py" -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$corpus"
+      - name: Print crashing inputs
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/crashes/*; do
+            [ -e "$f" ] || continue
+            echo "== $(basename "$f")"
+            base64 -w0 "$f"
+            echo
+          done

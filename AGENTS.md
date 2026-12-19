@@ -14,6 +14,8 @@ Treat every change as security-relevant.
   with opt-in triage writes: a guard subclass, policy rules, the write tools, the audit log and the `mode` command.
 - `tests/` covers both builds. They run against the in-process fake Bridge in `tests/fakebridge.py`.
   `tests/live/` is opt-in and runs against a real Bridge.
+- `fuzz/` holds the Atheris fuzz harnesses (`fuzz.yml` runs them; x86_64 Linux only). They may import both
+  builds; keep them out of both packages.
 - `Formula/` holds the two Homebrew formulae. `docs/plans/` holds the roadmap.
 
 ## Invariants (never break these)

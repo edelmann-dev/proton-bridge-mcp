@@ -337,6 +337,15 @@ def test_attached_multipart_is_metadata_only():
     assert [a["content_type"] for a in msg["attachments"]] == ["multipart/alternative"]
 
 
+def test_unserializable_multipart_still_parses():
+    # Found by fuzz/fuzz_content.py: a multipart message whose body has no boundary is a single leaf, and an
+    # 8-bit header name made re-serializing it (for its size) raise, so the whole message failed to read.
+    raw = b"Subject: s\r\nContent-Type: multipart/mixed; boundary=b\r\nX\xb7: y\r\n\r\nbody\r\n"
+    msg = parse_message(raw)
+    assert msg["subject"] == "s"
+    assert msg["attachments"] == [{"filename": "(unnamed)", "content_type": "multipart/mixed", "size_bytes": None}]
+
+
 def test_audit_appends_from_several_processes_stay_whole(tmp_path):
     import json
     import multiprocessing
