@@ -180,6 +180,8 @@ What follows from the table:
 - Whoever controls the machine Bridge runs on controls the mailbox. Use disk encryption.
 - Install only from this repository's channels (its Homebrew tap, its GitHub releases, or `uv tool install` from
   its release tags). Unrelated projects use the same name, and some of them can send mail.
+- Upgrade deliberately. The server never checks for updates or updates itself; `scripts/upgrade.sh` is a separate
+  script that shows the changes and installs only after you confirm in a terminal.
 
 ## Planned
 

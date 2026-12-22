@@ -16,6 +16,8 @@ Treat every change as security-relevant.
   `tests/live/` is opt-in and runs against a real Bridge.
 - `fuzz/` holds the Atheris fuzz harnesses (`fuzz.yml` runs them; x86_64 Linux only). They may import both
   builds; keep them out of both packages.
+- `scripts/upgrade.sh` upgrades `uv tool` installs for users. It isn't part of either package: the server itself
+  must never check for updates or go online.
 - `Formula/` holds the two Homebrew formulae. `docs/plans/` holds the roadmap.
 
 ## Invariants (never break these)
