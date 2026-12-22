@@ -219,7 +219,7 @@ class _HTMLToText(HTMLParser):
                 self.parts.append(f"[image: {alt.replace(_CELL, ' ')}]")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "head" and self._in_head and self._skip != "template":  # also closes an unclosed <noscript>
+        if tag == "head" and self._in_head and self._skip in ("", "noscript"):  # also closes an unclosed <noscript>
             self._in_head, self._skip = False, ""
         if self._skip:
             self._skip_depth -= tag == self._skip
