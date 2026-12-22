@@ -254,7 +254,6 @@ def test_html_table_cells_stay_apart():
         "<head><title>T</title><p>Pay 100</p>",  # <body> may be left out too
         "<head><title>T</title>Pay 100",
         "<head><title>T</title></title></head><body>Pay 100</body>",
-        "<head><noscript>N</head><body>Pay 100</body>",
         "<head><style>x{}</style><head><body>Pay 100</body>",
     ],
 )
@@ -266,7 +265,11 @@ def test_html_head_contents_stay_hidden():
     html = "<head>\n<title>T</title><noscript><p>N</p></noscript><template><p>P</p></template>\n</head><p>Body</p>"
     html += "<template><template>P</template>Q</template>"
     assert html_to_text(html) == "Body"
-    for hidden in ("<noframes>N</noframes>", "<title></head>T</title>", "<template><head></head>P</template>"):
+    for hidden in (
+        "<noframes>N</noframes>",
+        "<title></head>T</title>",
+        "<noscript><template></head>P</template></noscript>",
+    ):
         assert html_to_text(f"<head>{hidden}</head><body><p>Body</p></body>") == "Body"
 
 

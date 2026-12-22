@@ -219,14 +219,14 @@ class _HTMLToText(HTMLParser):
                 self.parts.append(f"[image: {alt.replace(_CELL, ' ')}]")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "head" and self._in_head and self._skip in ("", "noscript"):  # also closes an unclosed <noscript>
-            self._in_head, self._skip = False, ""
         if self._skip:
             self._skip_depth -= tag == self._skip
             if not self._skip_depth:
                 self._skip = ""
             return
-        if tag in self.BLOCK:
+        if tag == "head":
+            self._in_head = False
+        elif tag in self.BLOCK:
             self.parts.append("\n")
         elif tag == "a":
             text = "".join(self._link_text).strip()
