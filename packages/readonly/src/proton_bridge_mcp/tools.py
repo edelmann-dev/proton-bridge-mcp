@@ -107,13 +107,9 @@ class Mailer:
             f = s.folder(folder)
             uidvalidity = s.examine(f)
             uids = s.uid_search(criteria, literal[1] if literal else None)
-            newest = sorted(uids, reverse=True)[:limit]
-            fetched = {m.uid: m for m in s.fetch_headers(newest)}
+            fetched = s.fetch_headers(s.newest(uids, limit))
         messages = []
-        for uid in newest:
-            m = fetched.get(uid)
-            if m is None:
-                continue
+        for m in sorted(fetched, key=lambda m: m.received_order, reverse=True):
             try:
                 headers = parse_headers(m.literal or b"")
                 untrusted: dict[str, Any] = {k: headers[k] for k in ("from", "to", "subject", "date", "message_id")}
@@ -121,7 +117,7 @@ class Mailer:
                 untrusted = {"unreadable": f"the headers could not be parsed ({type(e).__name__})"}
             messages.append(
                 {
-                    "ref": _ref(f.name, uidvalidity, uid),
+                    "ref": _ref(f.name, uidvalidity, m.uid),
                     **_flags_state(m.flags),
                     "size_bytes": m.size,
                     "received": m.internaldate,

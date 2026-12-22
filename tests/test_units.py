@@ -235,6 +235,70 @@ def test_html_to_text():
     assert "One" in text and "- a" in text and "link (https://x.test)" in text and "[image: logo]" in text
 
 
+def test_html_table_cells_stay_apart():
+    row = "<tr><th>Item</th><th>Qty</th><th>Price</th></tr><tr><td>Pen</td><td>2</td><td></td><td>50.00</td></tr>"
+    assert html_to_text(f"<table>{row}</table>") == "Item | Qty | Price\n\nPen | 2 | 50.00"
+    # layout tables (one cell per line, nested tables, spacer cells) get no separators
+    layout = (
+        "<table><tr><td> </td><td><table><tr><td><p>Hi</p></td><td><p>there</p></td></tr></table></td></tr></table>"
+    )
+    assert html_to_text(layout) == "Hi\n\nthere"
+    assert html_to_text("<tr><td>&nbsp;</td><td>Hi</td><td>&nbsp;</td><td>&#8203;</td></tr>") == "Hi"
+    assert html_to_text("<p>a&#31;b\x1fc</p>").count("|") == 0  # the sender can't write our marker
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><head><meta charset=utf-8><title>T</title><style>x{}</style><body><p>Pay 100</p></body></html>",
+        "<head><title>T</title><p>Pay 100</p>",  # <body> may be left out too
+        "<head><title>T</title>Pay 100",
+        "<head><title>T</title></title></head><body>Pay 100</body>",
+        "<head><noscript>N</head><body>Pay 100</body>",
+        "<head><style>x{}</style><head><body>Pay 100</body>",
+    ],
+)
+def test_html_body_survives_an_omitted_head_end_tag(html: str):
+    assert html_to_text(html) == "Pay 100"
+
+
+def test_html_head_contents_stay_hidden():
+    html = "<head>\n<title>T</title><noscript><p>N</p></noscript><template><p>P</p></template>\n</head><p>Body</p>"
+    html += "<template><template>P</template>Q</template>"
+    assert html_to_text(html) == "Body"
+
+
+@pytest.mark.parametrize("fold", ["\r\n ", "\n ", "\r\n\t"])
+def test_a_line_fold_inside_a_quoted_name_keeps_the_address(fold: str):
+    raw = (
+        f'From: "ceo@company.test{fold}x" <evil@attacker.test>\r\n'
+        f'To: "Alice Smith" <a@x.test>, "Bob{fold}Jones" <b@x.test>,{fold}"King, Carol" <c@x.test>\r\n'
+        f'Cc: "Zoë{fold}Q" <z@x.test>\r\n\r\nhi'
+    ).encode()
+    msg = parse_message(raw)
+    assert msg["from"] == ["ceo@company.test x <evil@attacker.test>"]
+    assert msg["to"] == ["Alice Smith <a@x.test>", "Bob Jones <b@x.test>", "King, Carol <c@x.test>"]
+    assert msg["cc"] == ["Zoë Q <z@x.test>"]
+
+
+@pytest.mark.parametrize("kind", ["mixed", "alternative"])
+def test_other_inline_text_parts_are_listed(kind: str):
+    raw = (
+        f'Subject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/{kind}; boundary="b"\r\n\r\n'
+        "--b\r\nContent-Type: text/plain\r\n\r\nSee invite\r\n"
+        "--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\n--b--\r\n"
+    ).encode()
+    msg = parse_message(raw)
+    assert msg["body"].strip() == "See invite"
+    assert msg["attachments"] == [{"filename": "(unnamed)", "content_type": "text/calendar", "size_bytes": 15}]
+
+
+def test_a_calendar_only_message_is_not_reported_as_empty():
+    msg = parse_message(b"Subject: s\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR")
+    assert msg["body_format"] == "none"
+    assert [a["content_type"] for a in msg["attachments"]] == ["text/calendar"]
+
+
 def test_encoded_words_and_8bit_headers():
     raw = "Subject: =?utf-8?q?Gr=C3=BC=C3=9Fe?=\r\nFrom: Zoë <z@x.test>\r\n\r\nbody\r\n".encode()
     msg = parse_message(raw)

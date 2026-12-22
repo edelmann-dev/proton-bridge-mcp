@@ -107,8 +107,8 @@ def build_server(mailer_factory: Callable[[], Mailer], *, name: str = "proton-br
         annotations=READ,
         description=(
             "Search one folder by sender, recipient, subject, full text, date range and unread state. Returns "
-            "newest first with refs {folder, uidvalidity, uid} for read_message (and any write tools). Does not "
-            "mark anything as read." + READ_NOTE
+            "the most recently received first, with refs {folder, uidvalidity, uid} for read_message (and any write "
+            "tools). Does not mark anything as read." + READ_NOTE
         ),
     )
     async def search_messages(

@@ -443,6 +443,19 @@ def test_error_before_any_write_is_raised(bridge, triage):
         mailer.add_label([ref_of(bridge, mailer, "INBOX", gid)], "Nope")
 
 
+def test_write_with_a_folded_sender_needs_the_real_address(bridge, triage):
+    """Search shows the address after a fold inside the quoted name, and a ref without it changes nothing."""
+    mailer, _ = triage
+    gid = bridge.add("pay", sender='"ceo@company.test\r\n x" <evil@attacker.test>')
+    (m,) = mailer.search_messages()["messages"]
+    assert m["untrusted"]["from"] == ["ceo@company.test x <evil@attacker.test>"]
+    fake = WriteRef(subject="pay", sender="ceo@company.test", **m["ref"])
+    assert mailer.flag([fake])["counts"] == {"skipped": 1}
+    assert not bridge.msgs[gid].flagged
+    real = WriteRef(subject="pay", sender=m["untrusted"]["from"][0], **m["ref"])
+    assert mailer.flag([real])["counts"] == {"changed": 1}
+
+
 def test_crafted_subject_does_not_break_search_or_the_audit_log(bridge, triage):
     """A lone surrogate from a crafted encoded-word: search works, every write is audited and reported."""
     mailer, _ = triage
