@@ -1,6 +1,6 @@
 [project]
 name = "proton-bridge-mcp-readonly"
-version = "1.0.2"
+version = "1.0.3"
 description = "Read-only MCP server for Proton Mail via Proton Mail Bridge: contains no write code at all"
 authors = [{ name = "edelmann-dev" }]
 readme = "README.md"

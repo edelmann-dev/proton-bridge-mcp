@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.0.3 (2026-12-22)
+
+### Bug Fixes
+
+- **content**: Keep senders, table amounts and HTML bodies readable
+  ([#30](https://github.com/edelmann-dev/proton-bridge-mcp/pull/30),
+  [`4b9d6cc`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/4b9d6cca7e80e40ee302fa0efdb9a0f0fc2c160c))
+
+
 ## v1.0.2 (2026-12-22)
 
 ### Bug Fixes
