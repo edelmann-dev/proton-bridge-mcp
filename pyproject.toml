@@ -13,7 +13,7 @@ dependencies = [
     # uv resolves it from the workspace ([tool.uv.sources]).
     "proton-bridge-mcp-readonly @ git+https://github.com/edelmann-dev/proton-bridge-mcp@v1.0.1#subdirectory=packages/readonly",
     "mcp>=2.3,<3",
-    "platformdirs>=4.14.9",
+    "platformdirs>=4.15.1",
 ]
 
 [project.scripts]
@@ -38,7 +38,7 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "trustme>=1.2.1",
 ]
 # Atheris fuzzing (fuzz/, the fuzz workflow). Not installed by default: Atheris ships x86_64 Linux wheels only.
