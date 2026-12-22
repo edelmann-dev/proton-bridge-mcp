@@ -14,12 +14,16 @@
 # release commit is pushed straight to main. GITHUB_TOKEN can't be a ruleset bypass actor,
 # so the push, tag and release go through a dedicated org-owned app with contents:write on
 # this repository only; it is the ruleset's only bypass actor. Its private key lives in the
-# "release" environment, which only main can use. The token is minted after the tests, so it
-# doesn't exist while the test suite and its dependencies run; python-semantic-release (pinned)
-# does run with it and is trusted with that access. The token is revoked at job end.
+# "release" environment, which only main can use. python-semantic-release runs with the token
+# and is trusted with that access, so it and its dependencies come from uv.lock, pinned by
+# hash (the "release" dependency group). The token is revoked at job end.
 # Commits pushed by the app trigger workflows: the release commit re-runs this workflow,
-# which finds nothing new to release (no loop). Tests run here so a release is never cut
-# from a red main.
+# which finds nothing new to release (no loop).
+#
+# Why two jobs: tests run here so a release is never cut from a red main, but the test suite
+# and its dependencies must not reach the token. Code that ran earlier in the same job could
+# (a planted git hook, a background process), so they get their own runner without the
+# "release" environment, and the release job uses no cache another job could have written.
 
 name: release
 
@@ -35,7 +39,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: tests before a release
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run pytest -q
+
   release:
+    needs: test
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     environment: release
@@ -43,6 +68,7 @@ jobs:
       contents: read # the push, tag and GitHub release use the app token below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           fetch-depth: 0
           ref: main
@@ -50,20 +76,31 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.14"
-      - name: Tests must pass before a release
+          enable-cache: false
+      - name: Only release the commit that was tested
+        id: main
+        env:
+          TESTED: ${{ needs.test.outputs.commit }}
+          CURRENT: ${{ steps.checkout.outputs.commit }}
         run: |
-          uv sync --locked
-          uv run pytest -q
+          if [ "$CURRENT" = "$TESTED" ]; then
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved from $TESTED to $CURRENT during the tests; the run for that push releases it"
+          fi
+      - name: Install the release tool from uv.lock
+        if: steps.main.outputs.tested == 'true'
+        run: uv sync --locked --only-group release
       - name: Mint a short-lived token for the release app
         id: app-token
+        if: steps.main.outputs.tested == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
       - name: Release if the commits call for one
+        if: steps.main.outputs.tested == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          uvx --from python-semantic-release==10.7.0 semantic-release -v version
+        run: uv run --no-sync semantic-release -v version
