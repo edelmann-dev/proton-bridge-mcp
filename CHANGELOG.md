@@ -2,6 +2,37 @@
 
 <!-- version list -->
 
+## v1.0.2 (2026-12-22)
+
+### Bug Fixes
+
+- **deps**: Bump the python-minor-patch group across 1 directory with 2 updates
+  ([#27](https://github.com/edelmann-dev/proton-bridge-mcp/pull/27),
+  [`b7efe77`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/b7efe77e717f755ffdc4f2762696de36828ff1ad))
+
+### Chores
+
+- **deps**: Update uv-build requirement from <0.14.0,>=0.13.13 to >=0.13.15,<0.14.0
+  ([#28](https://github.com/edelmann-dev/proton-bridge-mcp/pull/28),
+  [`419850d`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/419850dd56f29097736a864126e76cf52c1095e0))
+
+### Continuous Integration
+
+- **deps**: Bump github/codeql-action/upload-sarif from 4.39.5 to 4.39.7 in the actions group across
+  1 directory ([#26](https://github.com/edelmann-dev/proton-bridge-mcp/pull/26),
+  [`784ccdc`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/784ccdc8c84c5a4b9cda4b000d16546ef1d02f0c))
+
+- **release**: Isolate the release token from tests and lock the release tool
+  ([#29](https://github.com/edelmann-dev/proton-bridge-mcp/pull/29),
+  [`8958333`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/89583335197b989b2c4c41a26ba30dd708e2f3b8))
+
+### Documentation
+
+- **readme**: Add the openssf best practices badge
+  ([#25](https://github.com/edelmann-dev/proton-bridge-mcp/pull/25),
+  [`ff7ee5b`](https://github.com/edelmann-dev/proton-bridge-mcp/commit/ff7ee5bfa78b501c92a50617027f81e99468058f))
+
+
 ## v1.0.1 (2026-12-19)
 
 ### Bug Fixes
