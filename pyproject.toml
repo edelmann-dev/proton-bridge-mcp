@@ -43,6 +43,9 @@ dev = [
 ]
 # Atheris fuzzing (fuzz/, the fuzz workflow). Not installed by default: Atheris ships x86_64 Linux wheels only.
 fuzz = ["atheris>=3.1.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# The release tool, so uv.lock pins its dependencies by hash. Only the release job installs it. It shares the lock's
+# resolution, so its version caps (e.g. on click) can hold back runtime updates: bump it first if one gets stuck.
+release = ["python-semantic-release==10.7.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

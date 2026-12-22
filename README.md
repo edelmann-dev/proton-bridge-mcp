@@ -432,7 +432,8 @@ action, checks it in Proton and the audit log, and undoes it.
   both pyprojects (and the full build's reference to the read-only build's tag), `uv.lock`, both formulae and the
   uv lines above, updates `CHANGELOG.md`, commits
   `chore(release): vX.Y.Z`, tags it and publishes the GitHub release, as a dedicated release GitHub App (the
-  only actor allowed to push to `main` directly; its key is usable only from `main`). (No release PR: the org
+  only actor allowed to push to `main` directly; its key is usable only from `main`). The tests run first, in a
+  separate job that can't reach that key, and the release tool is installed from `uv.lock`. (No release PR: the org
   doesn't allow GitHub Actions to open pull requests.) Releases are immutable, and `v*` tags can't be moved or
   deleted.
 - `main` takes changes only through pull requests with green CI (the checks above, plus no new high-severity
