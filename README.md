@@ -93,6 +93,30 @@ uv tool install "git+https://github.com/edelmann-dev/proton-bridge-mcp@v1.0.3#su
 (Commands installed with `uv tool` don't start Python isolated. `pipx install` with the same URLs works too, from release tags
 only: the full build names the read-only build by this repository's URL and tag, never by a package-index name.)
 
+### Upgrade a uv or pipx install
+
+`uv tool upgrade` answers "Nothing to upgrade", because the install is pinned to a release tag. Install the new tag
+instead, in either of two ways:
+
+- **By hand:** run the `uv tool install` line above again. It names the latest release and replaces the installed
+  version. With pipx, use `pipx install --force` with the same URL.
+- **With [`scripts/upgrade.sh`](scripts/upgrade.sh)** (uv only): it looks up the latest release, shows what changed since your
+  version, asks, and then runs that install for whichever builds you have. Download it once, read it, and keep it:
+
+  ```sh
+  curl -fsSLO https://raw.githubusercontent.com/edelmann-dev/proton-bridge-mcp/main/scripts/upgrade.sh
+  less upgrade.sh
+  bash upgrade.sh
+  ```
+
+Then run `proton-bridge-mcp status --check` (or `proton-bridge-mcp-readonly status --check`) and restart whatever
+runs the server (a new Claude session, or the service); until then the old version keeps running. The config, pinned certificate and password stay as they are. To go
+back, install the older tag the same way.
+
+The server has no update command and never checks for updates, because the process that holds the Bridge password only
+connects to loopback. To hear about releases, use **Watch → Custom → Releases** on GitHub. Don't automate the upgrade:
+read what changed first, since this program can read your mail.
+
 ## Set up (once, in a terminal)
 
 Start Proton Mail Bridge and open your account's mailbox details: you need the **Bridge** IMAP
