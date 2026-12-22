@@ -198,6 +198,7 @@ class FakeBridge:
         sender: str = "Alice <alice@example.test>",
         to: str = "user@proton.test",
         body: str = "Hello there.",
+        internaldate: str = Msg.internaldate,
         **kw: object,
     ) -> str:
         gid = str(uuid.uuid4())
@@ -210,6 +211,7 @@ class FakeBridge:
                 labels={self._wire(lb) for lb in labels},
                 seen=seen,
                 flagged=flagged,
+                internaldate=internaldate,
             )
         return gid
 
@@ -614,7 +616,8 @@ class FakeBridge:
             elif sec.upper().startswith("HEADER.FIELDS"):
                 wanted = {h.upper() for h in re.findall(r"[\w-]+", sec[len("HEADER.FIELDS") :])}
                 head = m.raw.split(b"\r\n\r\n", 1)[0].decode()
-                keep = [ln for ln in head.split("\r\n") if ln.split(":", 1)[0].upper() in wanted]
+                fields = re.split(r"\r\n(?![ \t])", head)  # whole fields, with their folded lines
+                keep = [f for f in fields if f.split(":", 1)[0].upper() in wanted]
                 literal = ("\r\n".join(keep) + "\r\n\r\n").encode()
             else:
                 literal = m.raw

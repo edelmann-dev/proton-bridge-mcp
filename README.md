@@ -208,7 +208,7 @@ the config.
 | Tool | What it does | Annotations |
 |---|---|---|
 | `list_folders` | folders and labels with message/unread counts | readOnly |
-| `search_messages` | search one folder by from, to, subject, text, date range, unread-only; newest first, capped | readOnly |
+| `search_messages` | search one folder by from, to, subject, text, date range, unread-only; most recently received first, capped | readOnly |
 | `read_message` | headers, plain-text body (HTML converted, length-capped), attachment metadata only | readOnly |
 | `mark_read` / `mark_unread` | set/clear `\Seen` | write, idempotent |
 | `flag` / `unflag` | star/unstar (`\Flagged`) | write, idempotent |

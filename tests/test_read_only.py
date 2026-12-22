@@ -150,6 +150,50 @@ def test_result_limit_newest_first(bridge, ro):
     assert res["messages"][0]["untrusted"]["subject"] == "msg 39"
 
 
+def test_newest_means_received_not_uid(bridge, ro):
+    """A moved or re-labelled old message gets a new, higher UID; it must not displace recent mail."""
+    mailer, sessions = ro
+    bridge.add("recent", internaldate="20-Dec-2026 09:00:00 +0000")
+    bridge.add("same day, later in UTC", internaldate="20-Dec-2026 08:00:00 -0500")
+    bridge.add("old, moved here today", internaldate=" 5-Jan-2019 09:00:00 +0000")
+    bridge.add("no usable date", internaldate="garbage")
+
+    def subjects(limit: int) -> list[str]:
+        return [m["untrusted"]["subject"] for m in mailer.search_messages(limit=limit)["messages"]]
+
+    ordered = ["same day, later in UTC", "recent", "old, moved here today", "no usable date"]
+    assert [subjects(n) for n in (1, 2, 3, 4)] == [ordered[:n] for n in (1, 2, 3, 4)]
+    assert_no_mutation(bridge, sessions.sent)
+
+
+def test_newest_is_chosen_across_date_fetch_chunks(bridge, ro, monkeypatch):
+    from proton_bridge_mcp import client
+
+    monkeypatch.setattr(client, "DATE_FETCH_CHUNK", 3)
+    mailer, sessions = ro
+    for day in range(10, 0, -1):  # the newest message has the lowest UID, as after Bridge's first sync
+        bridge.add(f"day {day}", internaldate=f"{day:02d}-Dec-2026 10:00:00 +0000")
+    res = mailer.search_messages(limit=2)
+    assert [m["untrusted"]["subject"] for m in res["messages"]] == ["day 10", "day 9"]
+    assert res["total_matches"] == 10
+    dates = [c for c in sessions.sent if c[:2] == ("UID", "FETCH") and c[3] == "(UID INTERNALDATE)"]
+    assert [len(c[2].split(",")) for c in dates] == [3, 3, 3, 1]
+
+
+def test_a_flags_update_during_the_date_fetch_does_not_lose_the_date(bridge, ro, monkeypatch):
+    mailer, _ = ro
+    bridge.add("newest", internaldate="20-Dec-2026 09:00:00 +0000")
+    bridge.add("older", internaldate="19-Dec-2026 09:00:00 +0000")
+    real = bridge._fetch
+
+    def chatty(n, uid, m, items, mb):  # the server also reports a flag change, with the UID
+        return real(n, uid, m, items, mb) + f"* {n} FETCH (UID {uid} FLAGS (\\Seen))\r\n".encode()
+
+    monkeypatch.setattr(bridge, "_fetch", chatty)
+    (m,) = mailer.search_messages(limit=1)["messages"]
+    assert m["untrusted"]["subject"] == "newest"
+
+
 def test_non_ascii_search_uses_literal(bridge, ro):
     mailer, _sessions = ro
     bridge.add("Grüße aus Zürich")

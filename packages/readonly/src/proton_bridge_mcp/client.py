@@ -6,8 +6,8 @@ import imaplib
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from types import TracebackType
 from typing import Any, Self
 
@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 PasswordProvider = Callable[[str], str]
 
+DATE_FETCH_CHUNK = 500  # UIDs per command when only the received dates are fetched
 MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 HEADER_FIELDS = "FROM TO CC SUBJECT DATE MESSAGE-ID X-PM-GLUON-ID"
 
@@ -36,6 +37,15 @@ class FetchedMessage:
     size: int | None
     internaldate: str | None
     literal: bytes | None
+
+    @property
+    def received_order(self) -> tuple[float, int]:
+        """Sort key: when the server received the message, then its UID. Without a usable date it sorts as oldest."""
+        try:
+            received = datetime.strptime(self.internaldate or "", "%d-%b-%Y %H:%M:%S %z").timestamp()
+        except (ValueError, OverflowError):
+            received = float("-inf")
+        return received, self.uid
 
 
 _MSG_START = re.compile(rb"^\d+ \(")
@@ -282,9 +292,24 @@ class Session:
         wanted = set(uids)
         best: dict[int, FetchedMessage] = {}
         for m in parse_fetch(data):
-            if m.uid in wanted and (m.uid not in best or best[m.uid].literal is None):
-                best[m.uid] = m
+            seen = best.get(m.uid)
+            if m.uid in wanted and (seen is None or seen.literal is None):
+                # a flags-only update after the command's own response must not lose the date
+                best[m.uid] = replace(m, internaldate=seen.internaldate) if seen and not m.internaldate else m
         return [best[u] for u in uids if u in best]
+
+    def newest(self, uids: list[int], limit: int) -> list[int]:
+        """The `limit` most recently received of these messages.
+
+        UIDs say when a message was added to the folder, not when it was received: a moved or re-labelled old
+        message gets a new one. So the choice needs every match's date, unless all of them fit.
+        """
+        if len(uids) <= limit:
+            return uids
+        dated: list[FetchedMessage] = []
+        for i in range(0, len(uids), DATE_FETCH_CHUNK):
+            dated += self.uid_fetch(uids[i : i + DATE_FETCH_CHUNK], "(UID INTERNALDATE)")
+        return [m.uid for m in sorted(dated, key=lambda m: m.received_order, reverse=True)[:limit]]
 
     def fetch_headers(self, uids: list[int]) -> list[FetchedMessage]:
         return self.uid_fetch(uids, f"(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")

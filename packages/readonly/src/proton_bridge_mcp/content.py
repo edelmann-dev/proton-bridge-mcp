@@ -54,6 +54,7 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
 # "fdp.exe"; headers and file names never need them. Line breaks and tabs become spaces.
 _TO_SPACE = dict.fromkeys((9, 10, 11, 12, 13, 133, 8232, 8233), " ")
 _SPACES_RE = re.compile(" {2,}")
+_FOLD_RE = re.compile(r"[\r\n]+[ \t]*")  # a header line break with the whitespace that continues it
 # Lone surrogates (from crafted encoded-words in charsets such as unicode_escape or utf-7) can't be encoded
 # as UTF-8, so they would break JSON output and the audit log: replace them.
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")  # escapes parsed by re, not by Python
@@ -116,6 +117,9 @@ def _addresses(value: Any) -> list[str]:
         return []
     # Decode raw 8-bit headers first; keep encoded-words for getaddresses (a decoded "Doe, John" would split).
     raw = _decode_header_value(value) if isinstance(value, Header) else str(value)
+    # Unfold: getaddresses ends a quoted name at a line break and loses the address after it (or the whole list).
+    # Bridge folds long lines at any space, including one inside a quoted name.
+    raw = _FOLD_RE.sub(" ", raw)
     out = []
     for name, addr in getaddresses([raw])[:MAX_ADDRESSES]:
         name, addr = _clean_header(name), _clean_header(addr)
@@ -149,6 +153,10 @@ def header_summary(msg: Message) -> dict[str, Any]:
     }
 
 
+_CELL = "\x1f"  # marks a table cell boundary until html_to_text turns it into " | " (removed from message text)
+_BLANK = " \xa0\u200b\u200c\u200d\ufeff"  # what layout tables put into spacer cells
+
+
 class _HTMLToText(HTMLParser):
     BLOCK: ClassVar[frozenset[str]] = frozenset(
         {
@@ -170,39 +178,55 @@ class _HTMLToText(HTMLParser):
             "hr",
         }
     )
-    SKIP: ClassVar[frozenset[str]] = frozenset({"script", "style", "head", "title", "noscript", "template"})
+    SKIP: ClassVar[frozenset[str]] = frozenset({"script", "style", "title", "noscript", "noframes", "template"})
+    # The other tags that may appear in <head>. Any other tag, or text, ends it: HTML allows leaving out </head>.
+    IN_HEAD: ClassVar[frozenset[str]] = frozenset({"html", "base", "basefont", "bgsound", "link", "meta"})
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
-        self._skip = 0
+        self._in_head = False
+        self._skip = ""  # the outermost open SKIP element, and how deeply it is nested in itself
+        self._skip_depth = 0
         self._href: str | None = None
         self._link_text: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._skip:  # nothing inside a SKIP element is visible
+            self._skip_depth += tag == self._skip
+            return
         if tag in self.SKIP:
-            self._skip += 1
-        if self._skip:  # nothing inside script/style/head/noscript/template is visible
+            self._skip, self._skip_depth = tag, 1
+            return
+        if tag == "head":
+            self._in_head = True
+        elif tag not in self.IN_HEAD:
+            self._in_head = False
+        if self._in_head:
             return
         if tag in self.BLOCK:
             self.parts.append("\n")
             if tag == "li":
                 self.parts.append("- ")
+        elif tag in ("td", "th"):
+            self.parts.append(_CELL)
         elif tag == "a":
             self._href = dict(attrs).get("href")
             self._link_text = []
         elif tag == "img":
             alt = dict(attrs).get("alt")
             if alt:
-                self.parts.append(f"[image: {alt}]")
+                self.parts.append(f"[image: {alt.replace(_CELL, ' ')}]")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in self.SKIP:
-            self._skip = max(0, self._skip - 1)
-            return
         if self._skip:
+            self._skip_depth -= tag == self._skip
+            if not self._skip_depth:
+                self._skip = ""
             return
-        if tag in self.BLOCK:
+        if tag == "head":
+            self._in_head = False
+        elif tag in self.BLOCK:
             self.parts.append("\n")
         elif tag == "a":
             text = "".join(self._link_text).strip()
@@ -215,11 +239,17 @@ class _HTMLToText(HTMLParser):
             self._href = None
 
     def handle_data(self, data: str) -> None:
-        if self._skip:
+        if self._skip or (self._in_head and not data.strip()):
             return
+        self._in_head = False
+        data = data.replace(_CELL, " ")
         self.parts.append(data)
         if self._href is not None:
             self._link_text.append(data)
+
+
+def _separate_cells(line: str) -> str:
+    return " | ".join(cell for c in line.split(_CELL) if (cell := c.strip(_BLANK)))
 
 
 def html_to_text(html: str) -> str:
@@ -231,6 +261,8 @@ def html_to_text(html: str) -> str:
         return re.sub(r"<[^>]+>", " ", html)
     text = "".join(parser.parts)
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    # Cells on one line are separated, so "2" next to "50.00" can't read as "250.00"; empty cells add nothing.
+    text = "\n".join(_separate_cells(line) if _CELL in line else line for line in text.split("\n"))
     text = re.sub(r" *\n *", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -319,7 +351,8 @@ def parse_message(raw: bytes) -> dict[str, Any]:
             continue
         disposition = _clean_header(part.get("Content-Disposition")).split(";")[0].strip().lower()
         filename = _filename(part)
-        if disposition == "attachment" or filename or not ctype.startswith("text/"):
+        # Other text types (calendar invitations, CSV, ...) aren't shown as body text, so list them too.
+        if disposition == "attachment" or filename or ctype not in ("text/plain", "text/html"):
             if len(attachments) >= MAX_ATTACHMENTS:
                 continue
             payload = part.get_payload(decode=True)
@@ -333,7 +366,7 @@ def parse_message(raw: bytes) -> dict[str, Any]:
             continue
         if ctype == "text/plain":
             plain.append(_part_text(part))
-        elif ctype == "text/html":
+        else:
             html.append(_part_text(part))
     if plain and any(p.strip() for p in plain):
         body, body_format = "\n\n".join(plain), "text/plain"
