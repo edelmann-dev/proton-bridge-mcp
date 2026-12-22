@@ -178,9 +178,9 @@ class _HTMLToText(HTMLParser):
             "hr",
         }
     )
-    SKIP: ClassVar[frozenset[str]] = frozenset({"script", "style", "title", "noscript", "template"})
+    SKIP: ClassVar[frozenset[str]] = frozenset({"script", "style", "title", "noscript", "noframes", "template"})
     # The other tags that may appear in <head>. Any other tag, or text, ends it: HTML allows leaving out </head>.
-    IN_HEAD: ClassVar[frozenset[str]] = frozenset({"html", "base", "basefont", "bgsound", "link", "meta", "noframes"})
+    IN_HEAD: ClassVar[frozenset[str]] = frozenset({"html", "base", "basefont", "bgsound", "link", "meta"})
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -192,7 +192,7 @@ class _HTMLToText(HTMLParser):
         self._link_text: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._skip:  # nothing inside script/style/title/noscript/template is visible
+        if self._skip:  # nothing inside a SKIP element is visible
             self._skip_depth += tag == self._skip
             return
         if tag in self.SKIP:
@@ -219,7 +219,7 @@ class _HTMLToText(HTMLParser):
                 self.parts.append(f"[image: {alt.replace(_CELL, ' ')}]")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "head" and self._in_head:  # also closes an unclosed element inside it
+        if tag == "head" and self._in_head and self._skip != "template":  # also closes an unclosed <noscript>
             self._in_head, self._skip = False, ""
         if self._skip:
             self._skip_depth -= tag == self._skip

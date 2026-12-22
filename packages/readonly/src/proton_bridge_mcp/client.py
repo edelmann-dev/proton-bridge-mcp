@@ -6,7 +6,7 @@ import imaplib
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from types import TracebackType
 from typing import Any, Self
@@ -292,8 +292,10 @@ class Session:
         wanted = set(uids)
         best: dict[int, FetchedMessage] = {}
         for m in parse_fetch(data):
-            if m.uid in wanted and (m.uid not in best or best[m.uid].literal is None):
-                best[m.uid] = m
+            seen = best.get(m.uid)
+            if m.uid in wanted and (seen is None or seen.literal is None):
+                # a flags-only update after the command's own response must not lose the date
+                best[m.uid] = replace(m, internaldate=seen.internaldate) if seen and not m.internaldate else m
         return [best[u] for u in uids if u in best]
 
     def newest(self, uids: list[int], limit: int) -> list[int]:

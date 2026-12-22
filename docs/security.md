@@ -119,7 +119,8 @@ Attachment content types are reported only as a plain `type/subtype`, otherwise 
 that can't be represented (lone surrogates from crafted encodings) becomes U+FFFD. A message whose headers can't be
 parsed at all shows up in search results as an unreadable entry and is skipped by write tools, so one crafted
 message can't hide the others or stop a batch. When an HTML body is converted to text, the contents of `<script>`, `<style>`, `<head>`, `<title>`,
-`<noscript>` and `<template>` and HTML comments are dropped, link targets other than `http(s)` are removed, and table
+`<noscript>`, `<noframes>` and `<template>` and HTML comments are dropped (text or body tags directly inside `<head>`
+end it, as in browsers, and are kept), link targets other than `http(s)` are removed, and table
 cells on one line are separated by ` | `. Text parts other than plain text and HTML (calendar invitations, CSV) are
 listed as attachments, never shown.
 **Text hidden with CSS or the `hidden` attribute is not removed and reaches the agent**, and plain-text bodies (used

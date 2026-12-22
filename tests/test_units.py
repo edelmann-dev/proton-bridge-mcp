@@ -266,6 +266,8 @@ def test_html_head_contents_stay_hidden():
     html = "<head>\n<title>T</title><noscript><p>N</p></noscript><template><p>P</p></template>\n</head><p>Body</p>"
     html += "<template><template>P</template>Q</template>"
     assert html_to_text(html) == "Body"
+    for hidden in ("<noframes>N</noframes>", "<template><head></head>P</template>"):
+        assert html_to_text(f"<head>{hidden}</head><body><p>Body</p></body>") == "Body"
 
 
 @pytest.mark.parametrize("fold", ["\r\n ", "\n ", "\r\n\t"])

@@ -180,6 +180,20 @@ def test_newest_is_chosen_across_date_fetch_chunks(bridge, ro, monkeypatch):
     assert [len(c[2].split(",")) for c in dates] == [3, 3, 3, 1]
 
 
+def test_a_flags_update_during_the_date_fetch_does_not_lose_the_date(bridge, ro, monkeypatch):
+    mailer, _ = ro
+    bridge.add("newest", internaldate="20-Dec-2026 09:00:00 +0000")
+    bridge.add("older", internaldate="19-Dec-2026 09:00:00 +0000")
+    real = bridge._fetch
+
+    def chatty(n, uid, m, items, mb):  # the server also reports a flag change, with the UID
+        return real(n, uid, m, items, mb) + f"* {n} FETCH (UID {uid} FLAGS (\\Seen))\r\n".encode()
+
+    monkeypatch.setattr(bridge, "_fetch", chatty)
+    (m,) = mailer.search_messages(limit=1)["messages"]
+    assert m["untrusted"]["subject"] == "newest"
+
+
 def test_non_ascii_search_uses_literal(bridge, ro):
     mailer, _sessions = ro
     bridge.add("Grüße aus Zürich")
